@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=FreeDive
+Comment=Voice-controlled Wayland desktop assistant for Arch/CachyOS and Niri
+Exec=freedive
+Icon=freedive
+Terminal=false
+Categories=Utility;

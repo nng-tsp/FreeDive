@@ -1,0 +1,11 @@
+[package]
+name = "freedive-local"
+description = "Offline speech shortcuts for the Free Dive brain"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
