@@ -499,7 +499,9 @@ def environment(req):
 async def probe():
     config = load_config()
     provider = get_provider(config.provider, config)
-    async with asyncio.timeout(30):
+    vendor = (config.provider or "").split(":", 1)[0].strip().lower()
+    timeout_s = 90 if vendor in LOCAL else 30
+    async with asyncio.timeout(timeout_s):
         async for token in provider.stream([Message("user", "Reply with OK.")], max_tokens=32):
             if token.strip():
                 return
@@ -833,13 +835,18 @@ def session(req, standby=False):
                           "pipewire": pw_ok_flag, "brain": True,
                           "stt": stt_ok_flag, "ocr": ocr_ok_flag, "tts": tts_ok_flag})
 
+    last_client_err = ""
+
     def forward(pipe):
-        nonlocal stt_ok_flag, ocr_ok_flag, tts_ok_flag
+        nonlocal stt_ok_flag, ocr_ok_flag, tts_ok_flag, last_client_err
         with pipe:
             for line in pipe:
                 for value in hidden_sorted:
                     line = line.replace(value, "[hidden]")
                 clean = line.rstrip()[:1200]
+                low = clean.lower()
+                if any(tok in low for tok in ("error", "failed", "refused", "cancelled", "canceled", "missing", "unavailable", "no pipewire", "portal")):
+                    last_client_err = sanitize_line(clean, 180)
                 if standby:
                     changed = False
                     with prewarm_lock:
@@ -847,6 +854,10 @@ def session(req, standby=False):
                             stt_ok_flag = True
                             stt_done.set()
                             changed = True
+                        elif not stt_done.is_set() and "[stt] downloading" in low:
+                            emit(prewarm={"stage": "stt", "pct": 0.55, "label": "Downloading local speech model (first run)…",
+                                          "pipewire": pw_ok_flag, "brain": True,
+                                          "stt": False, "ocr": ocr_ok_flag, "tts": tts_ok_flag})
                         elif not stt_done.is_set() and "[stt] warmup error" in clean:
                             stt_done.set()
                             changed = True
@@ -912,13 +923,16 @@ def session(req, standby=False):
         if stop.is_set():
             return
         if standby:
+            _ensure_embedded_local_running(req)
             settings(req)
         exe = Path(os.environ["FREEDIVE_CLIENT"])
+        last_client_err = ""
         client = spawn([exe, "--brain", address, "--mode", "drive"], client_env)
         while not poll_controls(0.08):
             if client.poll() is not None or brain.poll() is not None:
                 if client.returncode != 0:
-                    emit(error="Session disconnected · check diagnostics and restart")
+                    detail = last_client_err or "Session disconnected · check diagnostics and restart"
+                    emit(error=detail)
                 break
     finally:
         for proc in reversed(children):

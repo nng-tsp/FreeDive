@@ -96,7 +96,7 @@ tar -xzf "$(fetch "$PYTHON")" -C "$APPDIR"   # extracts python/
 
 echo "4/6 brain and its pinned dependencies (wheels only)"
 "$APPDIR/python/bin/python3" -I -m pip install --disable-pip-version-check --no-cache-dir --no-compile \
-  --only-binary ':all:' --no-binary freedive "$ROOT" sherpa-onnx==2.0.4
+  --only-binary ':all:' --no-binary freedive "$ROOT" sherpa-onnx==2.0.4 rapidocr-onnxruntime==1.4.4 kokoro-onnx==0.6.1
 # No tests or Python bytecode caches in the image.
 find "$APPDIR/python" -name '__pycache__' -type d -prune -exec rm -rf {} +
 # pip records where a local project came from (direct_url.json holds the
@@ -120,7 +120,7 @@ if [ "$found_sherpa_license" -eq 0 ]; then
   echo "warning: sherpa-onnx LICENSE file not found in site-packages" >&2
 fi
 
-"$APPDIR/python/bin/python3" -I -B -c 'import freedive.desktop, freedive.icon_packs, freedive.privacy_shield, freedive.files_local, freedive.web_local, freedive.macros_local, freedive.pomodoro_local, freedive.sysinfo_local, freedive.quicknotes_local, sherpa_onnx'
+"$APPDIR/python/bin/python3" -I -B -c 'import freedive.desktop, freedive.icon_packs, freedive.privacy_shield, freedive.files_local, freedive.web_local, freedive.macros_local, freedive.pomodoro_local, freedive.sysinfo_local, freedive.quicknotes_local, sherpa_onnx, rapidocr_onnxruntime, kokoro_onnx'
 echo "5/6 no build machine paths in what we ship"
 SITE=$(echo "$APPDIR"/python/lib/python3*/site-packages)
 OURS=("$APPDIR/usr" "$APPDIR/AppRun" "$APPDIR/freedive.desktop" "$SITE/freedive" "$SITE"/freedive-*.dist-info)
