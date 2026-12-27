@@ -1,24 +1,54 @@
 //! Optional native appearance. No backend settings, assets, timers or extra dependencies.
 use super::*;
 
-const BLACK: Color32 = Color32::from_rgb(6, 9, 14);
-const SURFACE: Color32 = Color32::from_rgb(12, 18, 27);
-const LINE: Color32 = Color32::from_rgb(30, 44, 62);
-const BLUE: Color32 = Color32::from_rgb(70, 170, 255);
-const INK: Color32 = Color32::from_rgb(232, 241, 252);
-const DIM: Color32 = Color32::from_rgb(137, 157, 181);
+#[path = "lunar_themes.rs"]
+mod themes;
+thread_local! {
+    static THEME_PALETTE: std::cell::Cell<(u32, u32, u32)> = const {
+        std::cell::Cell::new((0x06090e, 0x0c121b, 0x46aaff))
+    };
+}
+fn background() -> Color32 {
+    themes::rgb(THEME_PALETTE.get().0)
+}
+fn surface() -> Color32 {
+    themes::rgb(THEME_PALETTE.get().1)
+}
+fn accent() -> Color32 {
+    themes::rgb(THEME_PALETTE.get().2)
+}
+fn ink() -> Color32 {
+    Color32::from_rgb(232, 241, 252)
+}
+fn dim() -> Color32 {
+    Color32::from_rgb(170, 184, 202)
+}
+fn line() -> Color32 {
+    surface().lerp_to_gamma(ink(), 0.16)
+}
+fn tint() -> Color32 {
+    surface().lerp_to_gamma(accent(), 0.15)
+}
 
 // One render-thread scope themes shared controls without changing the classic UI or backend.
 thread_local! { static LUNAR_PALETTE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
-pub(super) struct PaletteScope(bool);
+pub(super) struct PaletteScope(bool, (u32, u32, u32));
 impl PaletteScope {
     pub(super) fn enter() -> Self {
-        Self(LUNAR_PALETTE.replace(true))
+        Self::with_theme(0)
+    }
+    fn with_theme(index: usize) -> Self {
+        let t = themes::THEMES[index.min(themes::THEMES.len() - 1)];
+        Self::with_palette(t.background, t.surface, t.accent)
+    }
+    fn with_palette(bg: u32, surf: u32, acc: u32) -> Self {
+        Self(LUNAR_PALETTE.replace(true), THEME_PALETTE.replace((bg, surf, acc)))
     }
 }
 impl Drop for PaletteScope {
     fn drop(&mut self) {
         LUNAR_PALETTE.set(self.0);
+        THEME_PALETTE.set(self.1);
     }
 }
 pub(super) fn active() -> bool {
@@ -30,25 +60,25 @@ pub(super) fn color(value: Color32) -> Color32 {
         return value;
     }
     if value == BG_DEEP || value == BG_RAIL {
-        return BLACK;
+        return background();
     }
     if value == PANEL || value == SUBCARD {
-        return SURFACE;
+        return surface();
     }
     if value == BORDER {
-        return LINE;
+        return line();
     }
     if value == TEXT_MAIN {
-        return INK;
+        return ink();
     }
     if value == MUTED {
-        return DIM;
+        return dim();
     }
     if value == SKY_TINT {
-        return Color32::from_rgb(14, 42, 65);
+        return tint();
     }
     if value == SKY || value == SKY_SOFT || value == OK_MINT {
-        return BLUE;
+        return accent();
     }
     let [r, g, b, _] = value.to_array();
     let max = r.max(g).max(b);
@@ -57,32 +87,32 @@ pub(super) fn color(value: Color32) -> Color32 {
         return Color32::from_rgb(255, 164, 180);
     }
     if max < 40 {
-        return BLACK;
+        return background();
     }
     if max < 85 {
-        return SURFACE;
+        return surface();
     }
     if max < 150 {
-        return LINE;
+        return line();
     }
     if r.abs_diff(g) < 15 && g.abs_diff(b) < 15 {
-        return INK;
+        return ink();
     }
-    BLUE
+    accent()
 }
 
 fn apply_style(ui: &mut egui::Ui) {
     ui.spacing_mut().item_spacing = Vec2::new(10.0, 8.0);
     ui.spacing_mut().button_padding = Vec2::new(12.0, 7.0);
     let v = ui.visuals_mut();
-    v.override_text_color = Some(INK);
-    v.panel_fill = BLACK;
-    v.window_fill = SURFACE;
-    v.extreme_bg_color = BLACK;
-    v.faint_bg_color = SURFACE;
-    v.hyperlink_color = BLUE;
-    v.selection.bg_fill = Color32::from_rgb(14, 42, 65);
-    v.selection.stroke = egui::Stroke::new(1.0_f32, BLUE);
+    v.override_text_color = Some(ink());
+    v.panel_fill = background();
+    v.window_fill = surface();
+    v.extreme_bg_color = background();
+    v.faint_bg_color = surface();
+    v.hyperlink_color = accent();
+    v.selection.bg_fill = tint();
+    v.selection.stroke = egui::Stroke::new(1.0_f32, accent());
     for widget in [
         &mut v.widgets.noninteractive,
         &mut v.widgets.inactive,
@@ -90,50 +120,74 @@ fn apply_style(ui: &mut egui::Ui) {
         &mut v.widgets.active,
         &mut v.widgets.open,
     ] {
-        widget.bg_fill = SURFACE;
-        widget.weak_bg_fill = SURFACE;
-        widget.bg_stroke = egui::Stroke::new(1.0_f32, LINE);
-        widget.fg_stroke = egui::Stroke::new(1.0_f32, INK);
+        widget.bg_fill = surface();
+        widget.weak_bg_fill = surface();
+        widget.bg_stroke = egui::Stroke::new(1.0_f32, line());
+        widget.fg_stroke = egui::Stroke::new(1.0_f32, ink());
         widget.corner_radius = egui::CornerRadius::same(6);
     }
-    v.widgets.hovered.bg_stroke.color = BLUE;
-    v.widgets.active.bg_fill = Color32::from_rgb(14, 42, 65);
-    v.widgets.active.bg_stroke.color = BLUE;
+    v.widgets.hovered.bg_stroke.color = accent();
+    v.widgets.active.bg_fill = tint();
+    v.widgets.active.bg_stroke.color = accent();
+}
+
+fn task_choices(ui: &mut egui::Ui, salt: &str, selected: Option<usize>, items: &[(&str, &str)]) -> Option<usize> {
+    let mut choice = None;
+    ui.push_id(salt, |ui| {
+        let columns = if ui.available_width() >= 680.0 { 2 } else { 1 };
+        for (row_idx, row) in items.chunks(columns).enumerate() {
+            ui.columns(columns, |cols| {
+                for (col, (ui, &(title, description))) in cols.iter_mut().zip(row).enumerate() {
+                    let index = row_idx * columns + col;
+                    let active = selected == Some(index);
+                    let text = format!("{:02}   {}\n{}", index + 1, title, description);
+                    if ui.add(egui::Button::new(RichText::new(text).size(13.0).color(ink()))
+                        .wrap().fill(if active { tint() } else { surface() })
+                        .stroke(egui::Stroke::new(1.0_f32, if active { accent() } else { line() }))
+                        .corner_radius(12).min_size(Vec2::new(ui.available_width(), 66.0))).clicked() {
+                        choice = Some(index);
+                    }
+                }
+            });
+            ui.add_space(6.0);
+        }
+    });
+    choice
 }
 
 fn page_header(ui: &mut egui::Ui, tab: Tab) {
     let (section, title, detail) = match tab {
         Tab::Models => (
             "CONNECT",
-            "Your intelligence.",
+            "Models & connections",
             "Choose a provider, connect your account and select a model.",
         ),
         Tab::Voice => (
             "VOICE & INPUT",
-            "Make yourself heard.",
+            "Voice & input",
             "Your microphone, speech engine and desktop controls, together.",
         ),
         Tab::Saved => (
             "YOUR COLLECTION",
-            "Keep what matters.",
+            "Saved items",
             "Find notes, captures and files in your saved spaces.",
         ),
         Tab::Settings => (
             "PREFERENCES",
-            "Fine-tune your flow.",
+            "Settings",
             "Manage modules and live features for the way you work.",
         ),
         _ => (
             "APPEARANCE",
-            "Your space. Your style.",
+            "Appearance",
             "Choose your interface, layout and motion preferences.",
         ),
     };
-    panel().show(ui, |ui| {
+    ui.vertical(|ui| {
         ui.set_min_width(ui.available_width());
-        eyebrow(ui, section);
-        ui.label(RichText::new(title).size(28.0).strong().color(INK));
-        ui.label(RichText::new(detail).size(12.0).color(DIM));
+        let _ = section;
+        ui.label(RichText::new(title).size(24.0).strong().color(ink()));
+        ui.label(RichText::new(detail).size(12.0).color(dim()));
     });
     ui.add_space(10.0);
 }
@@ -141,6 +195,18 @@ fn page_header(ui: &mut egui::Ui, tab: Tab) {
 #[derive(Default)]
 pub(super) struct Appearance {
     pub enabled: bool,
+    colour_theme: String,
+    custom_themes: Vec<themes::CustomTheme>,
+    custom_theme_open: bool,
+    custom_theme_name: String,
+    custom_bg: [u8; 3],
+    custom_surface: [u8; 3],
+    custom_accent: [u8; 3],
+    theme_group: usize,
+    theme_search: String,
+    home_modules: bool,
+    voice_section: usize,
+    settings_section: usize,
     compact: bool,
     category: usize,
     search: String,
@@ -152,6 +218,7 @@ pub(super) struct Appearance {
     tts_options: bool,
     models_provider_open: bool,
     models_access_open: bool,
+    models_catalog_open: bool,
     voice_mic_open: bool,
     voice_stt_open: bool,
     voice_overlay_open: bool,
@@ -184,15 +251,58 @@ impl Appearance {
         Self {
             icon_pack: icons::DEFAULT_PACK_ID.to_owned(),
             cursor_pack: cursors::DEFAULT_CURSOR_ID.to_owned(),
+            custom_bg: [10, 14, 24],
+            custom_surface: [20, 28, 44],
+            custom_accent: [96, 178, 255],
             ..Self::default()
         }
+    }
+
+    fn active_theme(&self) -> (String, String, u32, u32, u32) {
+        if let Some(c) = self.custom_themes.iter().find(|t| t.id == self.colour_theme) {
+            return (c.id.clone(), c.name.clone(), c.background, c.surface, c.accent);
+        }
+        let t = themes::THEMES[themes::index(&self.colour_theme)];
+        (t.id.to_owned(), t.name.to_owned(), t.background, t.surface, t.accent)
     }
 
     fn load_from(path: &Path) -> Self {
         let text = std::fs::read_to_string(path).unwrap_or_default();
         let value: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        let custom_themes: Vec<themes::CustomTheme> = value["custom_themes"]
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|item| {
+                        let id = item["id"].as_str()?.trim();
+                        let name = item["name"].as_str()?.trim();
+                        if id.is_empty() || name.is_empty() {
+                            return None;
+                        }
+                        Some(themes::CustomTheme {
+                            id: id.to_owned(),
+                            name: name.to_owned(),
+                            background: item["background"].as_u64()? as u32 & 0x00ff_ffff,
+                            surface: item["surface"].as_u64()? as u32 & 0x00ff_ffff,
+                            accent: item["accent"].as_u64()? as u32 & 0x00ff_ffff,
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let raw_id = value["colour_theme"].as_str().unwrap_or("lunar");
+        let colour_theme = if custom_themes.iter().any(|t| t.id == raw_id) {
+            raw_id.to_owned()
+        } else {
+            themes::THEMES[themes::index(raw_id)].id.to_owned()
+        };
         Self {
             enabled: text.trim() == "lunar" || value["theme"] == "lunar",
+            colour_theme,
+            custom_themes,
+            custom_bg: [10, 14, 24],
+            custom_surface: [20, 28, 44],
+            custom_accent: [96, 178, 255],
             compact: value["compact"].as_bool().unwrap_or(false),
             reduced_motion: value["reduced_motion"].as_bool().unwrap_or(false),
             icon_pack: value["icon_pack"]
@@ -212,10 +322,26 @@ impl Appearance {
             std::fs::create_dir_all(parent)?;
         }
         let temp = path.with_extension(format!("{}.tmp", std::process::id()));
+        let active_id = self.active_theme().0;
+        let custom_json: Vec<Value> = self
+            .custom_themes
+            .iter()
+            .map(|c| {
+                json!({
+                    "id": c.id,
+                    "name": c.name,
+                    "background": c.background,
+                    "surface": c.surface,
+                    "accent": c.accent,
+                })
+            })
+            .collect();
         std::fs::write(
             &temp,
             json!({
                 "theme": if self.enabled { "lunar" } else { "classic" },
+                "colour_theme": active_id,
+                "custom_themes": custom_json,
                 "compact": self.compact,
                 "reduced_motion": self.reduced_motion,
                 "icon_pack": icons::normalize_pack_id(&self.icon_pack),
@@ -229,21 +355,21 @@ impl Appearance {
 
 fn panel() -> egui::Frame {
     egui::Frame::new()
-        .fill(SURFACE)
-        .stroke(egui::Stroke::new(1.0_f32, LINE))
+        .fill(surface())
+        .stroke(egui::Stroke::new(1.0_f32, line()))
         .corner_radius(12)
         .inner_margin(18)
 }
 
 fn button(text: &str) -> egui::Button<'_> {
-    egui::Button::new(RichText::new(text).strong().color(BLACK))
-        .fill(BLUE)
+    egui::Button::new(RichText::new(text).strong().color(background()))
+        .fill(accent())
         .corner_radius(8)
         .min_size(Vec2::new(144.0, 36.0))
 }
 
 fn eyebrow(ui: &mut egui::Ui, text: &str) {
-    ui.label(RichText::new(text).size(10.0).strong().color(BLUE));
+    ui.label(RichText::new(text).size(10.0).strong().color(accent()));
 }
 
 impl Dashboard {
@@ -279,35 +405,31 @@ impl Dashboard {
                 let active = self.appearance_subtab == idx;
                 let resp = if self.lunar.enabled {
                     let r = ui.add(
-                        egui::Button::new(RichText::new(label).size(13.0).color(if active { INK } else { DIM }))
-                            .fill(if active {
-                                Color32::from_rgb(20, 43, 66)
-                            } else {
-                                Color32::TRANSPARENT
-                            })
-                            .stroke(egui::Stroke::NONE)
-                            .corner_radius(6),
+                        egui::Button::new(
+                            RichText::new(label)
+                                .size(13.0)
+                                .color(if active { ink() } else { dim() }),
+                        )
+                        .fill(if active { tint() } else { Color32::TRANSPARENT })
+                        .stroke(egui::Stroke::NONE)
+                        .corner_radius(6),
                     );
                     if active {
                         ui.painter().line_segment(
                             [r.rect.left_bottom(), r.rect.right_bottom()],
-                            egui::Stroke::new(2.0_f32, BLUE),
+                            egui::Stroke::new(2.0_f32, accent()),
                         );
                     }
                     r
                 } else {
                     ui.add(
-                        egui::Button::new(
-                            RichText::new(label)
-                                .size(13.0)
-                                .strong()
-                                .color(if active { SKY } else { MUTED }),
-                        )
+                        egui::Button::new(RichText::new(label).size(13.0).strong().color(if active {
+                            SKY
+                        } else {
+                            MUTED
+                        }))
                         .fill(if active { SKY_TINT } else { SUBCARD })
-                        .stroke(egui::Stroke::new(
-                            1.0_f32,
-                            if active { SKY_SOFT } else { BORDER },
-                        ))
+                        .stroke(egui::Stroke::new(1.0_f32, if active { SKY_SOFT } else { BORDER }))
                         .corner_radius(8.0),
                     )
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -327,8 +449,8 @@ impl Dashboard {
             return;
         }
         eyebrow(ui, "FREEDIVE / LUNAR COLLECTION");
-        ui.heading(RichText::new("A different atmosphere.").size(32.0).color(INK));
-        ui.label("Deep black. Electric blue. Your desktop, in focus.");
+        ui.heading(RichText::new("Make it yours.").size(32.0).color(ink()));
+        ui.label("Choose your layout, colours and artwork independently.");
         ui.add_space(8.0);
         ui.horizontal_wrapped(|ui| {
             if self.lunar.enabled {
@@ -341,7 +463,7 @@ impl Dashboard {
             ui.label(
                 RichText::new("Switch back any time · preference saved locally")
                     .size(12.0)
-                    .color(DIM),
+                    .color(dim()),
             );
         });
         if ui.checkbox(&mut self.lunar.reduced_motion, "Reduce motion").changed() {
@@ -349,8 +471,8 @@ impl Dashboard {
         }
         ui.add_space(12.0);
         egui::Frame::new()
-            .fill(BLACK)
-            .stroke(egui::Stroke::new(1.0_f32, LINE))
+            .fill(background())
+            .stroke(egui::Stroke::new(1.0_f32, line()))
             .corner_radius(14)
             .inner_margin(20)
             .show(ui, |ui| {
@@ -358,7 +480,7 @@ impl Dashboard {
                 ui.horizontal(|ui| {
                     eyebrow(ui, "F R E E D I V E  /  L U N A R");
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(RichText::new("DESIGN PREVIEW").size(10.0).color(DIM));
+                        ui.label(RichText::new("DESIGN PREVIEW").size(10.0).color(dim()));
                     });
                 });
                 ui.separator();
@@ -366,7 +488,7 @@ impl Dashboard {
                 ui.add_space(8.0);
                 ui.horizontal_wrapped(|ui| {
                     for name in ["All modules", "Voice", "Intelligence", "Utilities"] {
-                        ui.label(RichText::new(name).size(12.0).color(BLUE));
+                        ui.label(RichText::new(name).size(12.0).color(accent()));
                         ui.add_space(10.0);
                     }
                 });
@@ -382,105 +504,76 @@ impl Dashboard {
         ui.label(
             RichText::new("Native widgets · vector artwork · no continuous effects · no added dependencies")
                 .size(12.0)
-                .color(DIM),
+                .color(dim()),
         );
     }
 
     pub(super) fn lunar_shell(&mut self, ctx: &egui::Context) {
-        let _palette = PaletteScope::enter();
+        let (_, _, bg, surf, acc) = self.lunar.active_theme();
+        let _palette = PaletteScope::with_palette(bg, surf, acc);
         egui::TopBottomPanel::top("lunar_header")
             .frame(
                 egui::Frame::new()
-                    .fill(BLACK)
+                    .fill(background())
                     .inner_margin(egui::Margin::symmetric(24, 16)),
             )
             .show(ctx, |ui| {
                 apply_style(ui);
                 ui.horizontal(|ui| {
                     ui.add(egui::Image::new((self.textures.emblem.id(), Vec2::splat(34.0))));
-                    ui.label(RichText::new("FREEDIVE").size(19.0).strong().color(INK));
-                    ui.label(RichText::new("L U N A R").size(10.0).color(BLUE));
+                    ui.label(RichText::new("FREEDIVE").size(19.0).strong().color(ink()));
+                    ui.label(RichText::new("L U N A R").size(10.0).color(accent()));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let (dot, state_lbl, col) = if self.ready {
-                            ("●", "READY", BLUE)
+                            ("●", "READY", accent())
                         } else if self.session.is_some() {
-                            ("◌", "CONNECTING", BLUE)
+                            ("◌", "CONNECTING", accent())
                         } else {
-                            ("○", "STANDBY", DIM)
+                            ("○", "STANDBY", dim())
                         };
-                        ui.label(RichText::new(format!("{dot}  {state_lbl}")).size(10.5).strong().color(col));
-                        let friendly = provider_catalog::find(&self.provider)
-                            .map_or(self.provider.as_str(), |p| p.name);
-                        ui.add_space(10.0);
-                        ui.label(RichText::new(friendly).size(10.5).color(DIM));
-                    });
-                });
-                ui.add_space(10.0);
-                ui.horizontal_wrapped(|ui| {
-                    for &(tab, label) in NAV_TABS {
-                        let active = self.page == tab;
-                        let name = if tab == Tab::Dashboard {
-                            "Module locker"
-                        } else if tab == Tab::Lunar {
-                            "Appearance"
-                        } else {
-                            label
-                        };
-                        let tab_icon = egui::Image::new((self.icon_id(icon_for_tab(tab)), Vec2::splat(16.0)));
-                        let response = ui.add(
-                            egui::Button::image_and_text(
-                                tab_icon,
-                                RichText::new(name).size(13.0).color(if active { INK } else { DIM }),
-                            )
-                            .fill(if active {
-                                Color32::from_rgb(20, 43, 66)
-                            } else {
-                                Color32::TRANSPARENT
-                            })
-                            .stroke(egui::Stroke::NONE)
-                            .corner_radius(6),
+                        ui.label(
+                            RichText::new(format!("{dot}  {state_lbl}"))
+                                .size(10.5)
+                                .strong()
+                                .color(col),
                         );
-                        if active {
-                            ui.painter().line_segment(
-                                [response.rect.left_bottom(), response.rect.right_bottom()],
-                                egui::Stroke::new(2.0_f32, BLUE),
-                            );
-                        }
-                        if response.clicked() {
-                            self.select_tab(tab);
-                        }
-                    }
+                    });
                 });
             });
         egui::TopBottomPanel::bottom("lunar_footer")
             .frame(
                 egui::Frame::new()
-                    .fill(BLACK)
-                    .stroke(egui::Stroke::new(1.0_f32, LINE))
+                    .fill(background())
+                    .stroke(egui::Stroke::new(1.0_f32, line()))
                     .inner_margin(egui::Margin::symmetric(20, 8)),
             )
             .show(ctx, |ui| {
                 apply_style(ui);
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     let (dot, state_lbl, col) = if self.ready {
-                        ("●", "READY", BLUE)
+                        ("●", "READY", accent())
                     } else if self.session.is_some() {
-                        ("◌", "CONNECTING", BLUE)
+                        ("◌", "CONNECTING", accent())
                     } else {
-                        ("○", "STANDBY", DIM)
+                        ("○", "STANDBY", dim())
                     };
-                    ui.label(RichText::new(format!("{dot}  {state_lbl}")).size(10.5).strong().color(col));
+                    ui.label(
+                        RichText::new(format!("{dot}  {state_lbl}"))
+                            .size(10.5)
+                            .strong()
+                            .color(col),
+                    );
                     ui.add_space(8.0);
-                    let friendly_provider = provider_catalog::find(&self.provider)
-                        .map_or(self.provider.as_str(), |p| p.name);
+                    let friendly_provider =
+                        provider_catalog::find(&self.provider).map_or(self.provider.as_str(), |p| p.name);
                     let active_summary = if self.model.trim().is_empty() {
                         friendly_provider.to_owned()
                     } else {
                         format!("{friendly_provider} · {}", self.model.trim())
                     };
-                    ui.label(RichText::new(active_summary).size(11.0).color(DIM));
+                    ui.add(egui::Label::new(RichText::new(active_summary).size(11.0).color(dim())).truncate());
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(RichText::new("v5.5.5").size(10.0).color(DIM));
+                        ui.label(RichText::new("v5.10.5").size(10.0).color(dim()));
                         if self.session.is_some() {
                             if ui
                                 .add_enabled(!self.stopping, egui::Button::new("Stop session"))
@@ -492,7 +585,7 @@ impl Dashboard {
                             && ui
                                 .add_enabled(
                                     self.initialized && self.workers.is_empty(),
-                                    egui::Button::new(RichText::new("Launch voice").size(11.0).color(BLUE)),
+                                    egui::Button::new(RichText::new("Launch voice").size(11.0).color(accent())),
                                 )
                                 .clicked()
                         {
@@ -501,49 +594,82 @@ impl Dashboard {
                     });
                 });
             });
-        egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(BLACK).inner_margin(22))
+        egui::TopBottomPanel::bottom("lunar_dock")
+            .frame(egui::Frame::new().fill(background()).inner_margin(egui::Margin::symmetric(14, 8)))
             .show(ctx, |ui| {
                 apply_style(ui);
-                ui.spacing_mut().item_spacing.y = 6.0;
-                ui.style_mut().animation_time = if self.lunar.reduced_motion { 0.0 } else { 0.16 };
-                if !self.error.is_empty() {
-                    panel().show(ui, |ui| {
-                        ui.label(RichText::new(format!("Attention: {}", self.error)).color(INK));
-                        if ui.small_button("Dismiss").clicked() {
-                            self.error.clear();
-                        }
+                let width = ui.available_width().min(860.0);
+                let inset = ((ui.available_width() - width) / 2.0).max(0.0);
+                ui.horizontal(|ui| {
+                    ui.add_space(inset);
+                    ui.vertical(|ui| {
+                        ui.set_width(width);
+                        egui::Frame::new()
+                            .fill(surface())
+                            .corner_radius(22)
+                            .stroke(egui::Stroke::new(1.0_f32, line()))
+                            .inner_margin(egui::Margin::symmetric(10, 6))
+                            .show(ui, |ui| self.lunar_navigation(ui, false));
                     });
-                }
+                });
+            });
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(background()).inner_margin(egui::Margin::symmetric(22, 16)))
+            .show(ctx, |ui| {
+                apply_style(ui);
+                ui.style_mut().animation_time = if self.lunar.reduced_motion { 0.0 } else { 0.16 };
+                let avail_w = ui.available_width();
+                let width = avail_w.min(1040.0);
+                let inset = ((avail_w - width) / 2.0).max(0.0);
                 egui::ScrollArea::vertical()
                     .id_salt(("lunar-page", self.page as u8))
+                    .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        if self.page != Tab::Dashboard {
-                            page_header(ui, self.page);
-                        }
-                        match self.page {
-                            Tab::Dashboard => self.lunar_home(ui),
-                            Tab::Lunar => self.lunar_preview(ui),
-                            Tab::Saved => self.saved_tab(ui),
-                            tab => {
-                                if self.session.is_some() {
-                                    panel().inner_margin(12).show(ui, |ui| {
-                                        ui.set_min_width(ui.available_width());
-                                        ui.label(
-                                            RichText::new("Stop your active voice session to adjust settings.")
-                                                .size(12.0)
-                                                .color(DIM),
-                                        );
-                                    });
-                                    ui.add_space(6.0);
-                                }
-                                ui.add_enabled_ui(self.session.is_none(), |ui| match tab {
-                                    Tab::Models => self.lunar_models(ui),
-                                    Tab::Voice => self.lunar_voice(ui),
-                                    _ => self.lunar_settings(ui),
-                                });
+                        ui.horizontal_top(|ui| {
+                            if inset > 0.0 {
+                                ui.add_space(inset);
                             }
-                        }
+                            ui.vertical(|ui| {
+                                ui.set_width(width);
+                                ui.spacing_mut().item_spacing.y = 10.0;
+                                if !self.error.is_empty() {
+                                    panel().show(ui, |ui| {
+                                        ui.set_min_width(ui.available_width());
+                                        ui.label(RichText::new(format!("Attention: {}", self.error)).color(ink()));
+                                        if ui.small_button("Dismiss").clicked() {
+                                            self.error.clear();
+                                        }
+                                    });
+                                }
+                                if self.page != Tab::Dashboard {
+                                    page_header(ui, self.page);
+                                }
+                                match self.page {
+                                    Tab::Dashboard => self.lunar_home(ui),
+                                    Tab::Lunar => self.lunar_preview(ui),
+                                    Tab::Saved => self.saved_tab(ui),
+                                    tab => {
+                                        if self.session.is_some() {
+                                            panel().inner_margin(12).show(ui, |ui| {
+                                                ui.set_min_width(ui.available_width());
+                                                ui.label(
+                                                    RichText::new("Stop your active voice session to adjust settings.")
+                                                        .size(12.0)
+                                                        .color(dim()),
+                                                );
+                                            });
+                                            ui.add_space(6.0);
+                                        }
+                                        ui.add_enabled_ui(self.session.is_none(), |ui| match tab {
+                                            Tab::Models => self.lunar_models(ui),
+                                            Tab::Voice => self.lunar_voice(ui),
+                                            _ => self.lunar_settings(ui),
+                                        });
+                                    }
+                                }
+                                ui.add_space(16.0);
+                            });
+                        });
                     });
             });
     }
@@ -551,8 +677,8 @@ impl Dashboard {
     fn lunar_hero(&mut self, ui: &mut egui::Ui, preview: bool) {
         let width = ui.available_width();
         let response = egui::Frame::new()
-            .fill(Color32::from_rgb(9, 17, 28))
-            .stroke(egui::Stroke::new(1.0_f32, LINE))
+            .fill(tint())
+            .stroke(egui::Stroke::new(1.0_f32, line()))
             .corner_radius(14)
             .inner_margin(20)
             .show(ui, |ui| {
@@ -564,7 +690,7 @@ impl Dashboard {
                         ui.painter(),
                         egui::Rect::from_min_size(
                             egui::pos2(right - 270.0, ui.cursor().top()),
-                            Vec2::new(270.0, 164.0),
+                            Vec2::new(270.0, 120.0),
                         ),
                     );
                 }
@@ -572,19 +698,19 @@ impl Dashboard {
                     if width > 620.0 {
                         ui.set_max_width((width - 320.0).max(290.0));
                     }
-                    eyebrow(ui, "YOUR DESKTOP. YOUR ORBIT.");
+                    eyebrow(ui, "VOICE SESSION");
                     ui.add_space(8.0);
                     ui.label(
                         RichText::new(if self.recording {
-                            "Every word.\nInto action."
+                            "Listening to you"
                         } else {
-                            "Your voice.\nIn command."
+                            "Ready when you are"
                         })
                         .size(if preview { 27.0 } else { 32.0 })
                         .strong()
-                        .color(INK),
+                        .color(ink()),
                     );
-                    ui.label(RichText::new("Less friction. More flow.").size(13.0).color(DIM));
+                    ui.label(RichText::new("Speak a command to get started.").size(13.0).color(dim()));
                     ui.add_space(10.0);
                     if !preview {
                         ui.horizontal_wrapped(|ui| {
@@ -616,10 +742,11 @@ impl Dashboard {
                             if ui.button("Voice setup").clicked() {
                                 self.select_tab(Tab::Voice);
                             }
+                            let diag_busy = self.workers.iter().any(|w| w.source == "diagnostics");
                             if ui
                                 .add_enabled(
-                                    self.initialized && self.session.is_none() && self.workers.is_empty(),
-                                    egui::Button::new(RichText::new("Copy Diagnostics").size(12.0).color(INK)),
+                                    self.initialized && !diag_busy,
+                                    egui::Button::new(RichText::new("Copy Diagnostics").size(12.0).color(ink())),
                                 )
                                 .clicked()
                             {
@@ -636,7 +763,7 @@ impl Dashboard {
                 response.response.rect.left_top() + Vec2::new(18.0, 0.0),
                 response.response.rect.left_top() + Vec2::new(140.0, 0.0),
             ],
-            egui::Stroke::new(2.0_f32, BLUE),
+            egui::Stroke::new(2.0_f32, accent()),
         );
     }
 
@@ -725,8 +852,8 @@ impl Dashboard {
                             col.push_id(tag, |ui| {
                                 panel().show(ui, |ui| {
                                     ui.set_min_width(ui.available_width());
-                                    ui.label(RichText::new(label).strong().color(INK));
-                                    ui.label(RichText::new(note).size(11.0).color(DIM));
+                                    ui.label(RichText::new(label).strong().color(ink()));
+                                    ui.label(RichText::new(note).size(11.0).color(dim()));
                                     let selected = self.model == tag;
                                     if ui
                                         .selectable_label(selected, if selected { "Selected" } else { "Select model" })
@@ -784,13 +911,10 @@ impl Dashboard {
         panel()
             .corner_radius(10)
             .inner_margin(16)
-            .stroke(egui::Stroke::new(1.0_f32, if open { BLUE } else { LINE }))
+            .stroke(egui::Stroke::new(1.0_f32, if open { accent() } else { line() }))
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 ui.spacing_mut().item_spacing.y = 5.0;
-                if !self.lunar.compact {
-                    ui.set_min_height(224.0);
-                }
                 tile_heading(ui, icon, title, detail, on, self.lunar.compact);
                 let label = match feature {
                     0 => {
@@ -812,7 +936,7 @@ impl Dashboard {
                 if ui
                     .add_enabled(
                         feature == 1 || editable,
-                        egui::Button::new(RichText::new(label).size(11.5).color(BLUE))
+                        egui::Button::new(RichText::new(label).size(11.5).color(accent()))
                             .min_size(Vec2::new(ui.available_width(), 28.0)),
                     )
                     .clicked()
@@ -855,8 +979,9 @@ impl Dashboard {
                 ui.label(
                     RichText::new(format!("{}  {name}", if on { "●" } else { "○" }))
                         .size(10.0)
-                        .color(if on { BLUE } else { DIM }),
+                        .color(if on { accent() } else { dim() }),
                 );
+                ui.add_space(12.0);
                 ui.add_space(12.0);
             }
             ui.label(
@@ -866,105 +991,164 @@ impl Dashboard {
                     MODULES.len()
                 ))
                 .size(10.0)
-                .color(DIM),
+                .color(dim()),
             );
         });
-        ui.add_space(12.0);
         ui.horizontal_wrapped(|ui| {
-            eyebrow(ui, "MODULE LOCKER");
-            ui.add(
-                egui::TextEdit::singleline(&mut self.lunar.search)
-                    .hint_text("Find a module…")
-                    .desired_width(170.0),
-            );
-            let changed = ui.selectable_value(&mut self.lunar.compact, false, "Cards").changed()
-                | ui.selectable_value(&mut self.lunar.compact, true, "Compact").changed();
-            if changed {
-                self.save_appearance();
-            }
+            ui.selectable_value(&mut self.lunar.home_modules, false, "Overview");
+            ui.selectable_value(&mut self.lunar.home_modules, true, "Manage modules");
         });
-        ui.horizontal_wrapped(|ui| {
-            for (i, name) in ["All", "Voice", "Intelligence", "Utilities"].iter().enumerate() {
-                ui.selectable_value(&mut self.lunar.category, i, *name);
-            }
-        });
-        let query = self.lunar.search.to_lowercase();
-        let mut filtered: Vec<usize> = MODULES
-            .iter()
-            .enumerate()
-            .filter(|(_, m)| {
-                (self.lunar.category == 0 || self.lunar.category == m.category)
-                    && (m.name.to_lowercase().contains(&query) || m.detail.to_lowercase().contains(&query))
-            })
-            .map(|(i, _)| i)
-            .collect();
-        for (i, &(name, detail, category, _)) in FEATURES.iter().enumerate() {
-            if (self.lunar.category == 0 || self.lunar.category == category)
-                && (name.to_lowercase().contains(&query) || detail.to_lowercase().contains(&query))
-            {
-                filtered.push(MODULES.len() + i);
-            }
-        }
-        if filtered.is_empty() {
-            panel().show(ui, |ui| {
-                ui.label("No modules match your search.");
-                if ui.button("Clear filters").clicked() {
-                    self.lunar.search.clear();
-                    self.lunar.category = 0;
+        if !self.lunar.home_modules {
+            ui.add_space(8.0);
+            eyebrow(ui, "QUICK START");
+            let current_provider = provider_catalog::find(&self.provider).map_or(self.provider.as_str(), |p| p.name);
+            let model_hint = format!("Active: {current_provider} · Pick cloud or private offline AI.");
+            let theme_name = self.lunar.active_theme().1;
+            let theme_hint = format!("Active: {theme_name} · 60+ dark & custom themes, icon packs & 116 cursors.");
+            if let Some(choice) = task_choices(
+                ui,
+                "lunar_home_launchpad",
+                None,
+                &[
+                    ("Choose a model", model_hint.as_str()),
+                    ("Set up microphone", "Test your mic, speech engine, and natural Kokoro voice."),
+                    ("Open saved items", "Browse notes, screenshots, and files saved by voice."),
+                    ("Personalize Lunar", theme_hint.as_str()),
+                ],
+            ) {
+                match choice {
+                    0 => self.select_tab(Tab::Models),
+                    1 => self.select_tab(Tab::Voice),
+                    2 => self.select_tab(Tab::Saved),
+                    _ => {
+                        self.packs_subtab = 2;
+                        self.select_tab(Tab::Lunar);
+                    }
                 }
+            }
+            ui.add_space(4.0);
+            panel().inner_margin(14).show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                eyebrow(ui, "TRY SAYING");
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    for sample in [
+                        "\"Open Firefox\"",
+                        "\"Circle the logo\"",
+                        "\"Calculate 15% of 240\"",
+                        "\"Set a timer for 5 minutes\"",
+                        "\"Save this note\"",
+                    ] {
+                        egui::Frame::new()
+                            .fill(tint())
+                            .corner_radius(10)
+                            .stroke(egui::Stroke::new(1.0_f32, line()))
+                            .inner_margin(egui::Margin::symmetric(10, 5))
+                            .show(ui, |ui| {
+                                ui.label(RichText::new(sample).size(11.5).color(ink()));
+                            });
+                    }
+                });
             });
         }
-        let columns = if self.lunar.compact {
-            1
-        } else {
-            (ui.available_width() / 250.0).floor().clamp(1.0, 4.0) as usize
-        };
-        let editable =
-            self.initialized && self.session.is_none() && self.workers.is_empty() && self.lunar.pending.is_none();
-        for row in filtered.chunks(columns) {
-            ui.columns(columns, |cols| {
-                for (col, &i) in cols.iter_mut().zip(row) {
-                    col.push_id(("module", i), |ui| {
-                        if i >= MODULES.len() {
-                            self.lunar_feature_tile(ui, i - MODULES.len(), editable);
-                            return;
-                        }
-                        let result = module_tile(
-                            ui,
-                            i,
-                            self.module_enabled(i),
-                            self.lunar.compact,
-                            self.lunar.expanded == Some(i),
-                            self.lunar.drafts[i],
-                            editable,
-                        );
-                        if result.options {
-                            ui.ctx().request_repaint();
-                            self.lunar.expanded = if self.lunar.expanded == Some(i) { None } else { Some(i) };
-                        }
-                        if let Some(value) = result.draft {
-                            self.lunar.drafts[i] = Some(value);
-                        }
-                        if result.cancel {
-                            self.lunar.drafts[i] = None;
-                        }
-                        if result.save
-                            && editable
-                            && let Some(value) = self.lunar.drafts[i]
-                        {
-                            let previous = self.module_enabled(i);
-                            self.lunar.pending = Some((i, previous));
-                            self.set_module(i, value);
-                            self.request("settings");
-                            if !self.workers.iter().any(|w| w.source == "settings") {
-                                self.set_module(i, previous);
-                                self.lunar.pending = None;
+        if self.lunar.home_modules {
+            ui.add_space(12.0);
+            ui.horizontal_wrapped(|ui| {
+                eyebrow(ui, "MODULE LOCKER");
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.lunar.search)
+                        .hint_text("Find a module…")
+                        .desired_width(170.0),
+                );
+                let changed = ui.selectable_value(&mut self.lunar.compact, false, "Cards").changed()
+                    | ui.selectable_value(&mut self.lunar.compact, true, "Compact").changed();
+                if changed {
+                    self.save_appearance();
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                for (i, name) in ["All", "Voice", "Intelligence", "Utilities"].iter().enumerate() {
+                    ui.selectable_value(&mut self.lunar.category, i, *name);
+                }
+            });
+            let query = self.lunar.search.to_lowercase();
+            let mut filtered: Vec<usize> = MODULES
+                .iter()
+                .enumerate()
+                .filter(|(_, m)| {
+                    (self.lunar.category == 0 || self.lunar.category == m.category)
+                        && (m.name.to_lowercase().contains(&query) || m.detail.to_lowercase().contains(&query))
+                })
+                .map(|(i, _)| i)
+                .collect();
+            for (i, &(name, detail, category, _)) in FEATURES.iter().enumerate() {
+                if (self.lunar.category == 0 || self.lunar.category == category)
+                    && (name.to_lowercase().contains(&query) || detail.to_lowercase().contains(&query))
+                {
+                    filtered.push(MODULES.len() + i);
+                }
+            }
+            if filtered.is_empty() {
+                panel().show(ui, |ui| {
+                    ui.label("No modules match your search.");
+                    if ui.button("Clear filters").clicked() {
+                        self.lunar.search.clear();
+                        self.lunar.category = 0;
+                    }
+                });
+            }
+            let columns = if self.lunar.compact {
+                1
+            } else {
+                (ui.available_width() / 250.0).floor().clamp(1.0, 4.0) as usize
+            };
+            let editable =
+                self.initialized && self.session.is_none() && self.workers.is_empty() && self.lunar.pending.is_none();
+            for row in filtered.chunks(columns) {
+                ui.columns(columns, |cols| {
+                    for (col, &i) in cols.iter_mut().zip(row) {
+                        col.push_id(("module", i), |ui| {
+                            if i >= MODULES.len() {
+                                self.lunar_feature_tile(ui, i - MODULES.len(), editable);
+                                return;
                             }
-                        }
-                    });
-                }
-            });
-            ui.add_space(2.0);
+                            let result = module_tile(
+                                ui,
+                                i,
+                                self.module_enabled(i),
+                                self.lunar.compact,
+                                self.lunar.expanded == Some(i),
+                                self.lunar.drafts[i],
+                                editable,
+                            );
+                            if result.options {
+                                ui.ctx().request_repaint();
+                                self.lunar.expanded = if self.lunar.expanded == Some(i) { None } else { Some(i) };
+                            }
+                            if let Some(value) = result.draft {
+                                self.lunar.drafts[i] = Some(value);
+                            }
+                            if result.cancel {
+                                self.lunar.drafts[i] = None;
+                            }
+                            if result.save
+                                && editable
+                                && let Some(value) = self.lunar.drafts[i]
+                            {
+                                let previous = self.module_enabled(i);
+                                self.lunar.pending = Some((i, previous));
+                                self.set_module(i, value);
+                                self.request("settings");
+                                if !self.workers.iter().any(|w| w.source == "settings") {
+                                    self.set_module(i, previous);
+                                    self.lunar.pending = None;
+                                }
+                            }
+                        });
+                    }
+                });
+                ui.add_space(2.0);
+            }
         }
         // Expanded service controls use the full row, keeping model catalogs usable on small windows.
         show_drawer(
@@ -1007,7 +1191,7 @@ impl Dashboard {
                 &self.heard
             });
             if !self.action.is_empty() {
-                ui.label(RichText::new(&self.action).color(BLUE));
+                ui.label(RichText::new(&self.action).color(accent()));
             }
         });
     }
@@ -1048,136 +1232,77 @@ impl Dashboard {
             ),
         };
 
-        let columns = (ui.available_width() / 280.0).floor().clamp(1.0, 3.0) as usize;
-        let card_indices = [0usize, 1, 2];
-        for row in card_indices.chunks(columns) {
-            ui.columns(columns, |cols| {
-                for (col, &idx) in cols.iter_mut().zip(row) {
-                    col.push_id(("lunar-models-card", idx), |ui| match idx {
-                        0 => {
-                            let open = self.lunar.models_provider_open;
-                            panel()
-                                .corner_radius(10)
-                                .inner_margin(16)
-                                .stroke(egui::Stroke::new(1.0_f32, if open { BLUE } else { LINE }))
-                                .show(ui, |ui| {
-                                    ui.set_min_width(ui.available_width());
-                                    ui.spacing_mut().item_spacing.y = 5.0;
-                                    if !self.lunar.compact {
-                                        ui.set_min_height(224.0);
-                                    }
-                                    let subtitle = if self.model.trim().is_empty() {
-                                        "Default vision model".to_owned()
-                                    } else {
-                                        self.model.trim().to_owned()
-                                    };
-                                    tile_heading(ui, 14, &provider_name, &subtitle, true, self.lunar.compact);
-                                    if ui
-                                        .add_enabled(
-                                            idle,
-                                            egui::Button::new(RichText::new("Test connection").size(11.5).color(BLUE))
-                                                .min_size(Vec2::new(ui.available_width(), 28.0)),
-                                        )
-                                        .clicked()
-                                    {
-                                        self.request("test");
-                                    }
-                                    if options_button(ui, open).clicked() {
-                                        self.lunar.models_provider_open = !open;
-                                        ui.ctx().request_repaint();
-                                    }
-                                    status_bar(ui, &model_status, verified.as_ref().map_or(auth_ok, |(ok, _)| *ok));
-                                });
-                        }
-                        1 => {
-                            let open = self.lunar.models_access_open;
-                            panel()
-                                .corner_radius(10)
-                                .inner_margin(16)
-                                .stroke(egui::Stroke::new(1.0_f32, if open { BLUE } else { LINE }))
-                                .show(ui, |ui| {
-                                    ui.set_min_width(ui.available_width());
-                                    ui.spacing_mut().item_spacing.y = 5.0;
-                                    if !self.lunar.compact {
-                                        ui.set_min_height(224.0);
-                                    }
-                                    let subtitle = if is_local {
-                                        "Runs privately on this computer."
-                                    } else if is_chatgpt {
-                                        "Connect with your ChatGPT account."
-                                    } else if is_openrouter {
-                                        "Connect via OpenRouter sign-in or API key."
-                                    } else {
-                                        "Store your API key securely in your keyring."
-                                    };
-                                    tile_heading(ui, 10, "Account & access", subtitle, auth_ok, self.lunar.compact);
-                                    if is_chatgpt {
-                                        if ui
-                                            .add_enabled(
-                                                idle,
-                                                egui::Button::new(
-                                                    RichText::new("Sign in with ChatGPT").size(11.5).color(BLUE),
-                                                )
-                                                .min_size(Vec2::new(ui.available_width(), 28.0)),
-                                            )
-                                            .clicked()
-                                        {
-                                            self.request("login");
-                                        }
-                                    } else if is_openrouter {
-                                        if ui
-                                            .add_enabled(
-                                                idle,
-                                                egui::Button::new(
-                                                    RichText::new("Sign in with OpenRouter").size(11.5).color(BLUE),
-                                                )
-                                                .min_size(Vec2::new(ui.available_width(), 28.0)),
-                                            )
-                                            .clicked()
-                                        {
-                                            self.request("openrouter_login");
-                                        }
-                                    } else if !is_local {
-                                        let link_lbl = meta.map_or("Get API key", |p| p.auth_label);
-                                        if ui
-                                            .add(
-                                                egui::Button::new(
-                                                    RichText::new(format!("{link_lbl} ↗")).size(11.5).color(BLUE),
-                                                )
-                                                .min_size(Vec2::new(ui.available_width(), 28.0)),
-                                            )
-                                            .clicked()
-                                            && let Some(url) = meta.map(|p| p.signup_url).filter(|u| !u.is_empty())
-                                        {
-                                            ui.ctx().open_url(egui::OpenUrl::new_tab(url));
-                                        }
-                                    } else if ui
-                                        .add_enabled(
-                                            idle,
-                                            egui::Button::new(
-                                                RichText::new("Save configuration").size(11.5).color(BLUE),
-                                            )
-                                            .min_size(Vec2::new(ui.available_width(), 28.0)),
-                                        )
-                                        .clicked()
-                                    {
-                                        self.request("settings");
-                                    }
-                                    if options_button(ui, open).clicked() {
-                                        self.lunar.models_access_open = !open;
-                                        ui.ctx().request_repaint();
-                                    }
-                                    status_bar(ui, &auth_status_text, auth_ok);
-                                });
-                        }
-                        _ => {
-                            self.lunar_feature_tile(ui, 1, idle);
-                        }
-                    });
+        // Keep the active setup visible; reveal task-specific controls on demand.
+        panel().inner_margin(16).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            eyebrow(ui, "CURRENT SETUP");
+            ui.label(RichText::new(&provider_name).size(20.0).strong().color(ink()));
+            ui.label(
+                RichText::new(if self.model.trim().is_empty() {
+                    "Default model"
+                } else {
+                    self.model.trim()
+                })
+                .size(13.0)
+                .color(dim()),
+            );
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(&model_status).size(10.5).color(
+                    if verified.as_ref().is_some_and(|(ok, _)| !ok) {
+                        ink()
+                    } else {
+                        accent()
+                    },
+                ));
+                ui.separator();
+                ui.label(RichText::new(&auth_status_text).size(10.5).color(dim()));
+            });
+            ui.add_space(8.0);
+            ui.horizontal_wrapped(|ui| {
+                if ui.add_enabled(idle, button("Test connection")).clicked() {
+                    self.request("test");
+                }
+                if ui.add_enabled(idle, egui::Button::new("Save configuration")).clicked() {
+                    self.request("settings");
                 }
             });
-            ui.add_space(4.0);
+        });
+        ui.add_space(10.0);
+        eyebrow(ui, "WHAT WOULD YOU LIKE TO DO?");
+        let selected = if self.lunar.models_provider_open { Some(0) }
+            else if self.lunar.models_access_open { Some(1) }
+            else if self.lunar.local_models_open { Some(2) }
+            else if self.lunar.models_catalog_open { Some(3) } else { None };
+        if let Some(choice) = task_choices(ui, "model-tasks", selected, &[
+            ("Choose a model", "Change the model ID or refresh the available models."),
+            ("Connect an account", "Sign in, manage an API key or set a server address."),
+            ("Run AI on this PC", "Download and manage private, offline models."),
+            ("Explore providers", "Compare all providers, with search and filters."),
+        ]) {
+            let open = selected != Some(choice);
+            self.lunar.models_provider_open = open && choice == 0;
+            self.lunar.models_access_open = open && choice == 1;
+            self.lunar.local_models_open = open && choice == 2;
+            self.lunar.models_catalog_open = open && choice == 3;
         }
+        if selected.is_none() {
+            ui.add_space(12.0);
+            ui.label(RichText::new("New to models?").strong().color(ink()));
+            ui.label(RichText::new("A provider runs the AI; a model is the AI you choose. Local models run on this PC. Cloud providers may need a sign-in or API key.").color(dim()));
+            ui.label(RichText::new("Already configured? Test the connection above, then start voice from Home.").color(dim()));
+        }
+        if self.local_download.active || self.local_server_running || self.local_server_starting.is_some() {
+            let status = if self.local_download.active {
+                format!("Local model download: {:.0}%", self.local_download.pct)
+            } else if self.local_server_running {
+                "Local server running".to_owned()
+            } else {
+                "Local model loading…".to_owned()
+            };
+            ui.label(RichText::new(status).size(11.0).color(accent()));
+        }
+        ui.add_space(6.0);
 
         show_drawer(
             ui,
@@ -1221,11 +1346,11 @@ impl Dashboard {
                         self.switch_provider(&picked);
                     }
                     if let Some(m) = provider_catalog::find(&self.provider) {
-                        ui.label(RichText::new(m.note).size(11.5).color(DIM));
+                        ui.label(RichText::new(m.note).size(11.5).color(dim()));
                     }
                     ui.add_space(4.0);
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new("Model").size(12.0).color(DIM));
+                        ui.label(RichText::new("Model").size(12.0).color(dim()));
                         ui.add(
                             egui::TextEdit::singleline(&mut self.model)
                                 .hint_text("Model ID")
@@ -1271,9 +1396,26 @@ impl Dashboard {
                 panel().show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
                     eyebrow(ui, "ACCOUNT & CREDENTIALS");
+                    ui.label(
+                        RichText::new(&auth_status_text)
+                            .size(11.0)
+                            .color(if auth_ok { accent() } else { dim() }),
+                    );
+                    if is_openrouter {
+                        if ui.add_enabled(idle, button("Sign in with OpenRouter")).clicked() {
+                            self.request("openrouter_login");
+                        }
+                    } else if !is_local && !is_chatgpt {
+                        let label = meta.map_or("Get API key", |p| p.auth_label);
+                        if ui.button(format!("{label} ↗")).clicked()
+                            && let Some(url) = meta.map(|p| p.signup_url).filter(|u| !u.is_empty())
+                        {
+                            ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+                        }
+                    }
                     ui.add_space(4.0);
                     if meta.is_some_and(|p| p.custom_url) {
-                        ui.label(RichText::new("Server address").size(12.0).color(DIM));
+                        ui.label(RichText::new("Server address").size(12.0).color(dim()));
                         ui.add(
                             egui::TextEdit::singleline(&mut self.url)
                                 .hint_text("http://127.0.0.1:8088/v1")
@@ -1282,7 +1424,7 @@ impl Dashboard {
                         ui.add_space(4.0);
                     }
                     if !is_chatgpt {
-                        ui.label(RichText::new("API key").size(12.0).color(DIM));
+                        ui.label(RichText::new("API key").size(12.0).color(dim()));
                         ui.horizontal_wrapped(|ui| {
                             let res = ui.add(
                                 egui::TextEdit::singleline(&mut self.key)
@@ -1333,124 +1475,133 @@ impl Dashboard {
             },
         );
 
-        ui.add_space(12.0);
-        ui.horizontal_wrapped(|ui| {
-            eyebrow(ui, "ALL PROVIDERS");
-            ui.add(
-                egui::TextEdit::singleline(&mut self.lunar.provider_search)
-                    .hint_text("Find a provider…")
-                    .desired_width(180.0),
-            );
-            let tiers: &[(Option<provider_catalog::ProviderTier>, &str)] = &[
-                (None, "All (34)"),
-                (Some(provider_catalog::ProviderTier::Free), "Free"),
-                (Some(provider_catalog::ProviderTier::SignIn), "Sign-in"),
-                (Some(provider_catalog::ProviderTier::Paid), "Paid"),
-                (Some(provider_catalog::ProviderTier::Local), "Local"),
-            ];
-            for &(tier, label) in tiers {
-                ui.selectable_value(&mut self.provider_filter, tier, label);
-            }
-        });
-        ui.add_space(6.0);
-
-        let pq = self.lunar.provider_search.trim().to_lowercase();
-        let filtered_providers: Vec<&provider_catalog::ProviderMeta> = provider_catalog::CATALOG
-            .iter()
-            .filter(|p| {
-                self.provider_filter.is_none_or(|f| p.tier == f)
-                    && (pq.is_empty()
-                        || p.name.to_lowercase().contains(&pq)
-                        || p.id.to_lowercase().contains(&pq)
-                        || p.default_model.to_lowercase().contains(&pq))
-            })
-            .collect();
-
-        if filtered_providers.is_empty() {
-            panel().show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                ui.label("No providers match your filter.");
-                if ui.button("Show all providers").clicked() {
-                    self.lunar.provider_search.clear();
-                    self.provider_filter = None;
-                }
-            });
-        } else {
-            let pcols = if self.lunar.compact {
-                1
-            } else {
-                (ui.available_width() / 260.0).floor().clamp(1.0, 4.0) as usize
-            };
-            let mut next_provider: Option<String> = None;
-            for row in filtered_providers.chunks(pcols) {
-                ui.columns(pcols, |cols| {
-                    for (col, p) in cols.iter_mut().zip(row) {
-                        col.push_id(("lunar-prov", p.id), |ui| {
-                            let is_active = self.provider == p.id;
-                            let ready_state = self
-                                .provider_statuses
-                                .get(p.id)
-                                .is_some_and(|(st, _)| {
-                                    matches!(st.as_str(), "signed-in" | "key-saved" | "env" | "keyless")
-                                })
-                                || p.tier == provider_catalog::ProviderTier::Local;
-                            panel()
-                                .corner_radius(10)
-                                .inner_margin(14)
-                                .stroke(egui::Stroke::new(1.0_f32, if is_active { BLUE } else { LINE }))
-                                .show(ui, |ui| {
-                                    ui.set_min_width(ui.available_width());
-                                    ui.spacing_mut().item_spacing.y = 4.0;
-                                    if !self.lunar.compact {
-                                        ui.set_min_height(132.0);
-                                    }
-                                    ui.horizontal(|ui| {
-                                        ui.label(
-                                            RichText::new(p.tier.short())
-                                                .size(9.5)
-                                                .strong()
-                                                .color(if is_active || ready_state { BLUE } else { DIM }),
-                                        );
-                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                            ui.label(
-                                                RichText::new(if ready_state { "●" } else { "○" })
-                                                    .size(10.0)
-                                                    .color(if ready_state { BLUE } else { DIM }),
-                                            );
-                                        });
-                                    });
-                                    ui.label(RichText::new(p.name).size(13.5).strong().color(INK));
-                                    let model_hint = if p.default_model.is_empty() {
-                                        "Custom / sign-in model"
-                                    } else {
-                                        p.default_model
-                                    };
-                                    ui.label(RichText::new(model_hint).size(11.0).color(DIM));
-                                    ui.add_space(4.0);
-                                    if ui
-                                        .add_enabled(
-                                            !is_active,
-                                            egui::Button::new(
-                                                RichText::new(if is_active { "Active" } else { "Select" })
-                                                    .size(11.5)
-                                                    .color(if is_active { DIM } else { BLUE }),
-                                            )
-                                            .min_size(Vec2::new(ui.available_width(), 26.0)),
-                                        )
-                                        .clicked()
-                                    {
-                                        next_provider = Some(p.id.to_owned());
-                                    }
-                                });
-                        });
+        show_drawer(
+            ui,
+            "lunar-models-catalog-drawer",
+            self.lunar.models_catalog_open,
+            self.lunar.reduced_motion,
+            |ui| {
+                ui.add_space(12.0);
+                ui.horizontal_wrapped(|ui| {
+                    eyebrow(ui, "ALL PROVIDERS");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.lunar.provider_search)
+                            .hint_text("Find a provider…")
+                            .desired_width(180.0),
+                    );
+                    let tiers: &[(Option<provider_catalog::ProviderTier>, &str)] = &[
+                        (None, "All"),
+                        (Some(provider_catalog::ProviderTier::Free), "Free"),
+                        (Some(provider_catalog::ProviderTier::SignIn), "Sign-in"),
+                        (Some(provider_catalog::ProviderTier::Paid), "Paid"),
+                        (Some(provider_catalog::ProviderTier::Local), "Local"),
+                    ];
+                    for &(tier, label) in tiers {
+                        ui.selectable_value(&mut self.provider_filter, tier, label);
                     }
                 });
-                ui.add_space(4.0);
-            }
-            if let Some(pid) = next_provider {
-                self.switch_provider(&pid);
-            }
-        }
+                ui.add_space(6.0);
+
+                let pq = self.lunar.provider_search.trim().to_lowercase();
+                let filtered_providers: Vec<&provider_catalog::ProviderMeta> = provider_catalog::CATALOG
+                    .iter()
+                    .filter(|p| {
+                        self.provider_filter.is_none_or(|f| p.tier == f)
+                            && (pq.is_empty()
+                                || p.name.to_lowercase().contains(&pq)
+                                || p.id.to_lowercase().contains(&pq)
+                                || p.default_model.to_lowercase().contains(&pq))
+                    })
+                    .collect();
+
+                if filtered_providers.is_empty() {
+                    panel().show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.label("No providers match your filter.");
+                        if ui.button("Show all providers").clicked() {
+                            self.lunar.provider_search.clear();
+                            self.provider_filter = None;
+                        }
+                    });
+                } else {
+                    let pcols = if self.lunar.compact {
+                        1
+                    } else {
+                        (ui.available_width() / 260.0).floor().clamp(1.0, 4.0) as usize
+                    };
+                    let mut next_provider: Option<String> = None;
+                    for row in filtered_providers.chunks(pcols) {
+                        ui.columns(pcols, |cols| {
+                            for (col, p) in cols.iter_mut().zip(row) {
+                                col.push_id(("lunar-prov", p.id), |ui| {
+                                    let is_active = self.provider == p.id;
+                                    let ready_state = self.provider_statuses.get(p.id).is_some_and(|(st, _)| {
+                                        matches!(st.as_str(), "signed-in" | "key-saved" | "env" | "keyless")
+                                    }) || p.tier == provider_catalog::ProviderTier::Local;
+                                    panel()
+                                        .corner_radius(10)
+                                        .inner_margin(14)
+                                        .stroke(egui::Stroke::new(1.0_f32, if is_active { accent() } else { line() }))
+                                        .show(ui, |ui| {
+                                            ui.set_min_width(ui.available_width());
+                                            ui.spacing_mut().item_spacing.y = 4.0;
+                                            if !self.lunar.compact {
+                                                ui.set_min_height(100.0);
+                                            }
+                                            ui.horizontal(|ui| {
+                                                ui.label(
+                                                    RichText::new(p.tier.short())
+                                                        .size(9.5)
+                                                        .strong()
+                                                        .color(if is_active || ready_state { accent() } else { dim() }),
+                                                );
+                                                ui.with_layout(
+                                                    egui::Layout::right_to_left(egui::Align::Center),
+                                                    |ui| {
+                                                        ui.label(
+                                                            RichText::new(if ready_state { "●" } else { "○" })
+                                                                .size(10.0)
+                                                                .color(if ready_state { accent() } else { dim() }),
+                                                        );
+                                                    },
+                                                );
+                                            });
+                                            ui.label(RichText::new(p.name).size(13.5).strong().color(ink()));
+                                            let model_hint = if is_active && !self.model.trim().is_empty() {
+                                                self.model.trim()
+                                            } else if p.default_model.is_empty() {
+                                                "Custom / sign-in model"
+                                            } else {
+                                                p.default_model
+                                            };
+                                            ui.label(RichText::new(model_hint).size(11.0).color(dim()));
+                                            ui.add_space(4.0);
+                                            if ui
+                                                .add_enabled(
+                                                    !is_active,
+                                                    egui::Button::new(
+                                                        RichText::new(if is_active { "Active" } else { "Select" })
+                                                            .size(11.5)
+                                                            .color(if is_active { dim() } else { accent() }),
+                                                    )
+                                                    .min_size(Vec2::new(ui.available_width(), 26.0)),
+                                                )
+                                                .clicked()
+                                            {
+                                                next_provider = Some(p.id.to_owned());
+                                            }
+                                        });
+                                });
+                            }
+                        });
+                        ui.add_space(4.0);
+                    }
+                    if let Some(pid) = next_provider {
+                        self.switch_provider(&pid);
+                    }
+                }
+            },
+        );
     }
 
     fn lunar_voice(&mut self, ui: &mut egui::Ui) {
@@ -1469,8 +1620,21 @@ impl Dashboard {
             .find(|&&(id, _)| id == self.hud_position)
             .map_or("Top center", |&(_, lbl)| lbl);
 
-        let columns = (ui.available_width() / 260.0).floor().clamp(1.0, 4.0) as usize;
-        let cards = [0usize, 1, 2, 3];
+        if let Some(choice) = task_choices(ui, "lunar_voice-tasks", Some(self.lunar.voice_section), &[
+            ("Microphone", "Choose your input and how speaking starts."),
+            ("Speech recognition", "Select the speech engine and custom vocabulary."),
+            ("Voice replies", "Choose and download a speaking voice."),
+            ("Screen & cursor", "Position the floating bar and preview the overlay.")
+        ]) {
+            self.lunar.voice_section = choice;
+            self.lunar.voice_mic_open = choice == 0;
+            self.lunar.voice_stt_open = choice == 1;
+            self.lunar.tts_options = choice == 2;
+            self.lunar.voice_overlay_open = choice == 3;
+        }
+        ui.add_space(10.0);
+        let columns = 1;
+        let cards = [self.lunar.voice_section.min(3)];
         for row in cards.chunks(columns) {
             ui.columns(columns, |cols| {
                 for (col, &idx) in cols.iter_mut().zip(row) {
@@ -1480,19 +1644,18 @@ impl Dashboard {
                             panel()
                                 .corner_radius(10)
                                 .inner_margin(16)
-                                .stroke(egui::Stroke::new(1.0_f32, if open { BLUE } else { LINE }))
+                                .stroke(egui::Stroke::new(1.0_f32, if open { accent() } else { line() }))
                                 .show(ui, |ui| {
                                     ui.set_min_width(ui.available_width());
                                     ui.spacing_mut().item_spacing.y = 5.0;
-                                    if !self.lunar.compact {
-                                        ui.set_min_height(224.0);
-                                    }
-                                    tile_heading(ui, 1, "Microphone", &mic_name, true, self.lunar.compact);
+                                    tile_heading(ui, 1, "Microphone", &mic_name, true, true);
                                     if ui
                                         .add_enabled(
                                             idle,
-                                            egui::Button::new(RichText::new("Test microphone").size(11.5).color(BLUE))
-                                                .min_size(Vec2::new(ui.available_width(), 28.0)),
+                                            egui::Button::new(
+                                                RichText::new("Test microphone").size(11.5).color(accent()),
+                                            )
+                                            .min_size(Vec2::new(ui.available_width(), 28.0)),
                                         )
                                         .clicked()
                                     {
@@ -1502,11 +1665,7 @@ impl Dashboard {
                                         self.lunar.voice_mic_open = !open;
                                         ui.ctx().request_repaint();
                                     }
-                                    let status = if self.ptt {
-                                        "PUSH-TO-TALK"
-                                    } else {
-                                        "HANDS-FREE READY"
-                                    };
+                                    let status = if self.ptt { "PUSH-TO-TALK" } else { "HANDS-FREE READY" };
                                     status_bar(ui, status, true);
                                 });
                         }
@@ -1515,14 +1674,11 @@ impl Dashboard {
                             panel()
                                 .corner_radius(10)
                                 .inner_margin(16)
-                                .stroke(egui::Stroke::new(1.0_f32, if open { BLUE } else { LINE }))
+                                .stroke(egui::Stroke::new(1.0_f32, if open { accent() } else { line() }))
                                 .show(ui, |ui| {
                                     ui.set_min_width(ui.available_width());
                                     ui.spacing_mut().item_spacing.y = 5.0;
-                                    if !self.lunar.compact {
-                                        ui.set_min_height(224.0);
-                                    }
-                                    tile_heading(ui, 0, "Speech engine", stt_label, true, self.lunar.compact);
+                                    tile_heading(ui, 0, "Speech engine", stt_label, true, true);
                                     let filler_lbl = if self.stt_cleanup {
                                         "Filler cleanup: On"
                                     } else {
@@ -1531,7 +1687,7 @@ impl Dashboard {
                                     if ui
                                         .add_enabled(
                                             idle,
-                                            egui::Button::new(RichText::new(filler_lbl).size(11.5).color(BLUE))
+                                            egui::Button::new(RichText::new(filler_lbl).size(11.5).color(accent()))
                                                 .min_size(Vec2::new(ui.available_width(), 28.0)),
                                         )
                                         .clicked()
@@ -1554,15 +1710,12 @@ impl Dashboard {
                             panel()
                                 .corner_radius(10)
                                 .inner_margin(16)
-                                .stroke(egui::Stroke::new(1.0_f32, if open { BLUE } else { LINE }))
+                                .stroke(egui::Stroke::new(1.0_f32, if open { accent() } else { line() }))
                                 .show(ui, |ui| {
                                     ui.set_min_width(ui.available_width());
                                     ui.spacing_mut().item_spacing.y = 5.0;
-                                    if !self.lunar.compact {
-                                        ui.set_min_height(224.0);
-                                    }
                                     let detail = format!("Floating bar · {hud_label}");
-                                    tile_heading(ui, 9, "Screen & cursor", &detail, self.cursor, self.lunar.compact);
+                                    tile_heading(ui, 9, "Screen & cursor", &detail, self.cursor, true);
                                     if ui
                                         .add_enabled(
                                             idle && !self.overlay_testing,
@@ -1573,7 +1726,7 @@ impl Dashboard {
                                                     "Preview overlay"
                                                 })
                                                 .size(11.5)
-                                                .color(BLUE),
+                                                .color(accent()),
                                             )
                                             .min_size(Vec2::new(ui.available_width(), 28.0)),
                                         )
@@ -1607,7 +1760,7 @@ impl Dashboard {
                     if !self.heard.is_empty() {
                         ui.add_space(12.0);
                         eyebrow(ui, "HEARD");
-                        ui.label(RichText::new(&self.heard).color(INK));
+                        ui.label(RichText::new(&self.heard).color(ink()));
                     }
                 });
             });
@@ -1617,7 +1770,7 @@ impl Dashboard {
         show_drawer(
             ui,
             "lunar-voice-mic-drawer",
-            self.lunar.voice_mic_open,
+            self.lunar.voice_mic_open && self.lunar.voice_section == 0,
             self.lunar.reduced_motion,
             |ui| {
                 panel().show(ui, |ui| {
@@ -1625,7 +1778,7 @@ impl Dashboard {
                     eyebrow(ui, "MICROPHONE OPTIONS");
                     ui.add_space(4.0);
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new("Input device").size(12.0).color(DIM));
+                        ui.label(RichText::new("Input device").size(12.0).color(dim()));
                         egui::ComboBox::from_id_salt("lunar_mic_select")
                             .width(300.0)
                             .selected_text(if self.device.is_empty() {
@@ -1650,9 +1803,9 @@ impl Dashboard {
                         "Strict (noisy rooms)"
                     };
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new("Voice gate").size(12.0).color(DIM));
+                        ui.label(RichText::new("Voice gate").size(12.0).color(dim()));
                         ui.add(egui::Slider::new(&mut self.threshold, 0.1..=0.95).step_by(0.01));
-                        ui.label(RichText::new(sens_hint).size(11.5).color(BLUE));
+                        ui.label(RichText::new(sens_hint).size(11.5).color(accent()));
                     });
                     ui.add_space(4.0);
                     if ui.add_enabled(idle, button("Save settings")).clicked() {
@@ -1665,7 +1818,7 @@ impl Dashboard {
         show_drawer(
             ui,
             "lunar-voice-stt-drawer",
-            self.lunar.voice_stt_open,
+            self.lunar.voice_stt_open && self.lunar.voice_section == 1,
             self.lunar.reduced_motion,
             |ui| {
                 panel().show(ui, |ui| {
@@ -1681,11 +1834,11 @@ impl Dashboard {
                             }
                         });
                     if let Some(&(_, _, desc)) = STT_ENGINES.iter().find(|s| s.0 == self.stt_engine) {
-                        ui.label(RichText::new(desc).size(11.5).color(DIM));
+                        ui.label(RichText::new(desc).size(11.5).color(dim()));
                     }
                     ui.add_space(4.0);
                     ui.checkbox(&mut self.stt_cleanup, "Remove filler words (um, uh) and stutters");
-                    ui.label(RichText::new("Custom words & pronunciations").size(12.0).color(DIM));
+                    ui.label(RichText::new("Custom words & pronunciations").size(12.0).color(dim()));
                     ui.add(
                         egui::TextEdit::singleline(&mut self.stt_vocab)
                             .hint_text("e.g. Niri, FreeDive, sky dive=SkyDev")
@@ -1702,7 +1855,7 @@ impl Dashboard {
         show_drawer(
             ui,
             "lunar-voice-tts-drawer",
-            self.lunar.tts_options || self.tts_downloading,
+            (self.lunar.tts_options || self.tts_downloading) && self.lunar.voice_section == 2,
             self.lunar.reduced_motion,
             |ui| {
                 self.tts_settings_card(ui);
@@ -1712,7 +1865,7 @@ impl Dashboard {
         show_drawer(
             ui,
             "lunar-voice-overlay-drawer",
-            self.lunar.voice_overlay_open,
+            self.lunar.voice_overlay_open && self.lunar.voice_section == 3,
             self.lunar.reduced_motion,
             |ui| {
                 panel().show(ui, |ui| {
@@ -1748,8 +1901,18 @@ impl Dashboard {
     fn lunar_settings(&mut self, ui: &mut egui::Ui) {
         let idle = self.workers.is_empty();
         let enabled_count = (0..MODULES.len()).filter(|&i| self.module_enabled(i)).count();
-        let columns = (ui.available_width() / 280.0).floor().clamp(1.0, 3.0) as usize;
-        let cards = [0usize, 1, 2];
+        if let Some(choice) = task_choices(ui, "lunar_settings-tasks", Some(self.lunar.settings_section), &[
+            ("Quick profiles", "Choose a preset or customize individual modules."),
+            ("Live mode", "Configure continuous voice and screen interaction."),
+            ("Comfort & system", "Adjust motion, layout and view diagnostics.")
+        ]) {
+            self.lunar.settings_section = choice;
+            self.lunar.settings_live_open = choice == 1;
+            self.lunar.settings_system_open = choice == 2;
+        }
+        ui.add_space(10.0);
+        let columns = 1;
+        let cards = [self.lunar.settings_section.min(2)];
         for row in cards.chunks(columns) {
             ui.columns(columns, |cols| {
                 for (col, &idx) in cols.iter_mut().zip(row) {
@@ -1758,20 +1921,17 @@ impl Dashboard {
                             panel()
                                 .corner_radius(10)
                                 .inner_margin(16)
-                                .stroke(egui::Stroke::new(1.0_f32, LINE))
+                                .stroke(egui::Stroke::new(1.0_f32, line()))
                                 .show(ui, |ui| {
                                     ui.set_min_width(ui.available_width());
                                     ui.spacing_mut().item_spacing.y = 5.0;
-                                    if !self.lunar.compact {
-                                        ui.set_min_height(224.0);
-                                    }
                                     tile_heading(
                                         ui,
                                         4,
                                         "Quick profiles",
                                         "Tune all modules in a single click.",
                                         enabled_count > 0,
-                                        self.lunar.compact,
+                                        true,
                                     );
                                     ui.horizontal_wrapped(|ui| {
                                         if ui.add_enabled(idle, egui::Button::new("Balanced")).clicked() {
@@ -1829,7 +1989,7 @@ impl Dashboard {
                                     if ui
                                         .add(
                                             egui::Button::new(
-                                                RichText::new("Customize in Module locker").size(11.5).color(BLUE),
+                                                RichText::new("Customize in Module locker").size(11.5).color(accent()),
                                             )
                                             .min_size(Vec2::new(ui.available_width(), 28.0)),
                                         )
@@ -1849,20 +2009,17 @@ impl Dashboard {
                             panel()
                                 .corner_radius(10)
                                 .inner_margin(16)
-                                .stroke(egui::Stroke::new(1.0_f32, if open { BLUE } else { LINE }))
+                                .stroke(egui::Stroke::new(1.0_f32, if open { accent() } else { line() }))
                                 .show(ui, |ui| {
                                     ui.set_min_width(ui.available_width());
                                     ui.spacing_mut().item_spacing.y = 5.0;
-                                    if !self.lunar.compact {
-                                        ui.set_min_height(224.0);
-                                    }
                                     tile_heading(
                                         ui,
                                         13,
                                         "Live stream mode",
                                         "Continuous real-time voice and screen.",
                                         self.live_mode,
-                                        self.lunar.compact,
+                                        true,
                                     );
                                     let toggle_lbl = if self.live_mode {
                                         "Disable live mode"
@@ -1872,7 +2029,7 @@ impl Dashboard {
                                     if ui
                                         .add_enabled(
                                             idle,
-                                            egui::Button::new(RichText::new(toggle_lbl).size(11.5).color(BLUE))
+                                            egui::Button::new(RichText::new(toggle_lbl).size(11.5).color(accent()))
                                                 .min_size(Vec2::new(ui.available_width(), 28.0)),
                                         )
                                         .clicked()
@@ -1886,7 +2043,11 @@ impl Dashboard {
                                     }
                                     status_bar(
                                         ui,
-                                        if self.live_mode { "LIVE ENABLED" } else { "STANDARD MODE" },
+                                        if self.live_mode {
+                                            "LIVE ENABLED"
+                                        } else {
+                                            "STANDARD MODE"
+                                        },
                                         self.live_mode,
                                     );
                                 });
@@ -1896,25 +2057,24 @@ impl Dashboard {
                             panel()
                                 .corner_radius(10)
                                 .inner_margin(16)
-                                .stroke(egui::Stroke::new(1.0_f32, if open { BLUE } else { LINE }))
+                                .stroke(egui::Stroke::new(1.0_f32, if open { accent() } else { line() }))
                                 .show(ui, |ui| {
                                     ui.set_min_width(ui.available_width());
                                     ui.spacing_mut().item_spacing.y = 5.0;
-                                    if !self.lunar.compact {
-                                        ui.set_min_height(224.0);
-                                    }
                                     tile_heading(
                                         ui,
                                         11,
                                         "Comfort & system",
                                         "Layout density, motion and health.",
                                         true,
-                                        self.lunar.compact,
+                                        true,
                                     );
                                     if ui
                                         .add(
-                                            egui::Button::new(RichText::new("Open Appearance").size(11.5).color(BLUE))
-                                                .min_size(Vec2::new(ui.available_width(), 28.0)),
+                                            egui::Button::new(
+                                                RichText::new("Open Appearance").size(11.5).color(accent()),
+                                            )
+                                            .min_size(Vec2::new(ui.available_width(), 28.0)),
                                         )
                                         .clicked()
                                     {
@@ -1926,7 +2086,11 @@ impl Dashboard {
                                     }
                                     status_bar(
                                         ui,
-                                        if self.lunar.compact { "COMPACT LAYOUT" } else { "CARD LAYOUT" },
+                                        if self.lunar.compact {
+                                            "COMPACT LAYOUT"
+                                        } else {
+                                            "CARD LAYOUT"
+                                        },
                                         true,
                                     );
                                 });
@@ -1940,7 +2104,7 @@ impl Dashboard {
         show_drawer(
             ui,
             "lunar-settings-live-drawer",
-            self.lunar.settings_live_open,
+            self.lunar.settings_live_open && self.lunar.settings_section == 1,
             self.lunar.reduced_motion,
             |ui| {
                 self.live_settings(ui);
@@ -1950,7 +2114,7 @@ impl Dashboard {
         show_drawer(
             ui,
             "lunar-settings-system-drawer",
-            self.lunar.settings_system_open,
+            self.lunar.settings_system_open && self.lunar.settings_section == 2,
             self.lunar.reduced_motion,
             |ui| {
                 panel().show(ui, |ui| {
@@ -1958,8 +2122,12 @@ impl Dashboard {
                     eyebrow(ui, "INTERFACE & HEALTH");
                     ui.add_space(4.0);
                     let mut changed = false;
-                    changed |= ui.checkbox(&mut self.lunar.compact, "Compact single-column cards").changed();
-                    changed |= ui.checkbox(&mut self.lunar.reduced_motion, "Reduce interface animations").changed();
+                    changed |= ui
+                        .checkbox(&mut self.lunar.compact, "Compact single-column cards")
+                        .changed();
+                    changed |= ui
+                        .checkbox(&mut self.lunar.reduced_motion, "Reduce interface animations")
+                        .changed();
                     if changed {
                         self.save_appearance();
                     }
@@ -1969,7 +2137,7 @@ impl Dashboard {
                             self.request("diagnostics");
                         }
                         if !self.diagnostics_text.is_empty() {
-                            ui.label(RichText::new("Health report ready").size(11.5).color(BLUE));
+                            ui.label(RichText::new("Health report ready").size(11.5).color(accent()));
                         }
                     });
                 });
@@ -1977,45 +2145,301 @@ impl Dashboard {
         );
     }
 
+    pub(super) fn lunar_colour_themes(&mut self, ui: &mut egui::Ui) {
+        let (current_id, current_name, _, _, _) = self.lunar.active_theme();
+        ui.horizontal_wrapped(|ui| {
+            ui.heading("Colour & theme");
+            ui.add_space(8.0);
+            let btn_lbl = if self.lunar.custom_theme_open {
+                "Close theme creator"
+            } else {
+                "+ Create custom theme"
+            };
+            if ui
+                .add(egui::Button::new(RichText::new(btn_lbl).size(12.0).color(accent())).corner_radius(8))
+                .clicked()
+            {
+                self.lunar.custom_theme_open = !self.lunar.custom_theme_open;
+            }
+        });
+        ui.label(format!(
+            "{} dark palettes{} · Colours change independently of your icons and cursor.",
+            themes::THEMES.len(),
+            if self.lunar.custom_themes.is_empty() {
+                String::new()
+            } else {
+                format!(" + {} custom", self.lunar.custom_themes.len())
+            }
+        ));
+        ui.label(format!("Selected: {current_name}"));
+        if !self.lunar.enabled {
+            ui.label("Your selection will be used when you switch to Lunar UI.");
+        }
+        if self.lunar.custom_theme_open {
+            ui.add_space(8.0);
+            let bg_hex = themes::pack_rgb(self.lunar.custom_bg);
+            let surf_hex = themes::pack_rgb(self.lunar.custom_surface);
+            let acc_hex = themes::pack_rgb(self.lunar.custom_accent);
+            panel()
+                .corner_radius(10)
+                .inner_margin(14)
+                .stroke(egui::Stroke::new(1.0_f32, accent()))
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    eyebrow(ui, "CUSTOM THEME CREATOR");
+                    ui.label(
+                        RichText::new("Pick your own background, card surface, and accent colours.")
+                            .size(12.0)
+                            .color(dim()),
+                    );
+                    ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new("Theme name").size(12.0).color(dim()));
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.lunar.custom_theme_name)
+                                .hint_text("e.g. Midnight Neon")
+                                .desired_width(200.0),
+                        );
+                    });
+                    ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new("Background").size(12.0).color(dim()));
+                        ui.color_edit_button_srgb(&mut self.lunar.custom_bg);
+                        ui.label(RichText::new(themes::format_hex(bg_hex)).size(11.0).monospace().color(dim()));
+                        ui.add_space(10.0);
+                        ui.label(RichText::new("Card surface").size(12.0).color(dim()));
+                        ui.color_edit_button_srgb(&mut self.lunar.custom_surface);
+                        ui.label(RichText::new(themes::format_hex(surf_hex)).size(11.0).monospace().color(dim()));
+                        ui.add_space(10.0);
+                        ui.label(RichText::new("Accent").size(12.0).color(dim()));
+                        ui.color_edit_button_srgb(&mut self.lunar.custom_accent);
+                        ui.label(RichText::new(themes::format_hex(acc_hex)).size(11.0).monospace().color(dim()));
+                    });
+                    ui.add_space(8.0);
+                    let (r, _) =
+                        ui.allocate_exact_size(Vec2::new(ui.available_width().min(320.0), 34.0), egui::Sense::hover());
+                    ui.painter().rect_filled(r, 8, themes::rgb(bg_hex));
+                    ui.painter()
+                        .rect_stroke(r, 8, egui::Stroke::new(1.0_f32, themes::rgb(acc_hex)), egui::StrokeKind::Inside);
+                    for (i, c) in [surf_hex, acc_hex, 0xe8f1fc].iter().enumerate() {
+                        ui.painter().circle_filled(
+                            r.left_center() + Vec2::new(18.0 + i as f32 * 24.0, 0.0),
+                            7.0,
+                            themes::rgb(*c),
+                        );
+                    }
+                    ui.add_space(6.0);
+                    let can_save = !self.lunar.custom_theme_name.trim().is_empty();
+                    if ui
+                        .add_enabled(can_save, button("Save & apply custom theme"))
+                        .clicked()
+                    {
+                        let name = self.lunar.custom_theme_name.trim().to_owned();
+                        let id = themes::custom_id_from_name(&name);
+                        let entry = themes::CustomTheme {
+                            id: id.clone(),
+                            name: name.clone(),
+                            background: bg_hex,
+                            surface: surf_hex,
+                            accent: acc_hex,
+                        };
+                        if let Some(existing) = self.lunar.custom_themes.iter_mut().find(|t| t.id == id) {
+                            *existing = entry;
+                        } else {
+                            self.lunar.custom_themes.push(entry);
+                        }
+                        self.lunar.colour_theme = id;
+                        self.lunar.custom_theme_name.clear();
+                        self.lunar.custom_theme_open = false;
+                        self.save_appearance();
+                        self.status = format!("Saved custom theme '{name}'");
+                        ui.ctx().request_repaint();
+                    }
+                });
+        }
+        ui.add_space(8.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.lunar.theme_search)
+                    .hint_text("Find a theme…")
+                    .desired_width(180.0),
+            );
+            for (i, label) in ["All", "Night", "Nature", "Soft", "Warm", "Neutral", "Custom"]
+                .iter()
+                .enumerate()
+            {
+                ui.selectable_value(&mut self.lunar.theme_group, i, *label);
+            }
+        });
+        let group = ["All", "Night", "Nature", "Soft", "Warm", "Neutral", "Custom"][self.lunar.theme_group.min(6)];
+        let query = self.lunar.theme_search.trim().to_lowercase();
+        let mut visible: Vec<(String, String, &'static str, u32, u32, u32, bool)> = Vec::new();
+        for c in &self.lunar.custom_themes {
+            if (group == "All" || group == "Custom") && c.name.to_lowercase().contains(&query) {
+                visible.push((c.id.clone(), c.name.clone(), "Custom", c.background, c.surface, c.accent, true));
+            }
+        }
+        for t in &themes::THEMES {
+            if (group == "All" || group == t.group) && t.name.to_lowercase().contains(&query) {
+                visible.push((
+                    t.id.to_owned(),
+                    t.name.to_owned(),
+                    t.group,
+                    t.background,
+                    t.surface,
+                    t.accent,
+                    false,
+                ));
+            }
+        }
+        ui.add_space(10.0);
+        let columns = (ui.available_width() / 230.0).floor().clamp(1.0, 4.0) as usize;
+        let mut chosen: Option<String> = None;
+        let mut to_delete: Option<String> = None;
+        for row in visible.chunks(columns) {
+            ui.columns(columns, |cols| {
+                for (ui, (id, name, grp, bg, surf, acc, is_custom)) in cols.iter_mut().zip(row) {
+                    ui.push_id(id.as_str(), |ui| {
+                        let selected = current_id == *id;
+                        egui::Frame::new()
+                            .fill(themes::rgb(*surf))
+                            .stroke(egui::Stroke::new(
+                                if selected { 2.0_f32 } else { 1.0_f32 },
+                                themes::rgb(*acc),
+                            ))
+                            .corner_radius(10)
+                            .inner_margin(14)
+                            .show(ui, |ui| {
+                                ui.set_min_width(ui.available_width());
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new(name.as_str()).size(15.0).strong().color(ink()));
+                                    if *is_custom
+                                        && ui
+                                            .small_button(RichText::new("Delete").size(10.5).color(dim()))
+                                            .clicked()
+                                    {
+                                        to_delete = Some(id.clone());
+                                    }
+                                });
+                                ui.label(RichText::new(*grp).size(11.0).color(dim()));
+                                let (r, _) =
+                                    ui.allocate_exact_size(Vec2::new(ui.available_width(), 36.0), egui::Sense::hover());
+                                ui.painter().rect_filled(r, 6, themes::rgb(*bg));
+                                for (i, c) in [*surf, *acc, 0xe8f1fc].iter().enumerate() {
+                                    ui.painter().circle_filled(
+                                        r.left_center() + Vec2::new(17.0 + i as f32 * 24.0, 0.0),
+                                        7.0,
+                                        themes::rgb(*c),
+                                    );
+                                }
+                                if ui
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new(if selected { "Selected" } else { "Apply theme" })
+                                                .color(themes::rgb(*bg)),
+                                        )
+                                        .fill(themes::rgb(*acc))
+                                        .min_size(Vec2::new(ui.available_width(), 30.0)),
+                                    )
+                                    .clicked()
+                                {
+                                    chosen = Some(id.clone());
+                                }
+                            });
+                    });
+                }
+            });
+            ui.add_space(8.0);
+        }
+        if visible.is_empty() {
+            ui.label("No themes match this search.");
+            if ui.button("Clear filters").clicked() {
+                self.lunar.theme_search.clear();
+                self.lunar.theme_group = 0;
+            }
+        }
+        ui.add_space(8.0);
+        if ui.button("Restore Lunar colours").clicked() {
+            chosen = Some("lunar".to_owned());
+        }
+        if let Some(del_id) = to_delete {
+            self.lunar.custom_themes.retain(|t| t.id != del_id);
+            if self.lunar.colour_theme == del_id {
+                self.lunar.colour_theme = "lunar".to_owned();
+            }
+            self.save_appearance();
+            self.status = "Removed custom theme".into();
+            ui.ctx().request_repaint();
+        } else if let Some(id) = chosen {
+            self.lunar.colour_theme = id;
+            self.save_appearance();
+            ui.ctx().request_repaint();
+        }
+    }
+
+    fn lunar_navigation(&mut self, ui: &mut egui::Ui, _vertical: bool) {
+        let columns = if ui.available_width() >= 720.0 { 6 } else { 3 };
+        for row in NAV_TABS.chunks(columns) {
+            ui.columns(columns, |cols| {
+                for (ui, &(tab, _)) in cols.iter_mut().zip(row) {
+                    let label = match tab {
+                        Tab::Dashboard => "Home", Tab::Models => "Models", Tab::Voice => "Voice",
+                        Tab::Saved => "Saved", Tab::Settings => "Settings", Tab::Lunar => "Appearance",
+                    };
+                    let selected = self.page == tab;
+                    let icon = egui::Image::new((self.icon_id(icon_for_tab(tab)), Vec2::splat(20.0)));
+                    if ui.add(egui::Button::image_and_text(icon, RichText::new(label).size(13.0)
+                        .color(if selected { ink() } else { dim() }))
+                        .fill(if selected { tint() } else { Color32::TRANSPARENT })
+                        .stroke(egui::Stroke::NONE).corner_radius(14)
+                        .min_size(Vec2::new(ui.available_width(), 44.0))).clicked() {
+                        self.select_tab(tab);
+                    }
+                }
+            });
+        }
+    }
+
     fn lunar_resource_packs(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
-            for (idx, label) in [(0usize, "Icon Packs"), (1usize, "Cursors")] {
+            for (idx, label) in [(0usize, "Icon Packs"), (1usize, "Cursors"), (2usize, "Colour & theme")] {
                 let active = self.packs_subtab == idx;
                 let resp = ui.add(
-                    egui::Button::new(RichText::new(label).size(12.5).color(if active { INK } else { DIM }))
-                        .fill(if active {
-                            Color32::from_rgb(20, 43, 66)
-                        } else {
-                            Color32::TRANSPARENT
-                        })
-                        .stroke(egui::Stroke::new(1.0_f32, if active { BLUE } else { LINE }))
-                        .corner_radius(8),
+                    egui::Button::new(
+                        RichText::new(label)
+                            .size(12.5)
+                            .color(if active { ink() } else { dim() }),
+                    )
+                    .fill(if active { tint() } else { Color32::TRANSPARENT })
+                    .stroke(egui::Stroke::new(1.0_f32, if active { accent() } else { line() }))
+                    .corner_radius(8),
                 );
                 if resp.clicked() {
                     self.packs_subtab = idx;
                 }
             }
-            if self.packs_subtab == 0 {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let toggle_lbl = if self.pack_import_open {
-                        "Hide import"
-                    } else {
-                        "+ Import custom pack"
-                    };
-                    if ui
-                        .add(
-                            egui::Button::new(RichText::new(toggle_lbl).size(12.0).color(BLUE))
-                                .corner_radius(8),
-                        )
-                        .clicked()
-                    {
-                        self.pack_import_open = !self.pack_import_open;
-                    }
-                });
-            }
         });
+        if self.packs_subtab == 0 {
+            ui.horizontal(|ui| {
+                let toggle_lbl = if self.pack_import_open {
+                    "Hide import"
+                } else {
+                    "+ Import custom pack"
+                };
+                if ui
+                    .add(egui::Button::new(RichText::new(toggle_lbl).size(12.0).color(accent())).corner_radius(8))
+                    .clicked()
+                {
+                    self.pack_import_open = !self.pack_import_open;
+                }
+            });
+        }
         ui.add_space(10.0);
 
+        if self.packs_subtab == 2 {
+            self.lunar_colour_themes(ui);
+            return;
+        }
         if self.packs_subtab == 1 {
             self.lunar_cursor_packs(ui);
             return;
@@ -2026,18 +2450,18 @@ impl Dashboard {
             panel()
                 .corner_radius(10)
                 .inner_margin(14)
-                .stroke(egui::Stroke::new(1.0_f32, LINE))
+                .stroke(egui::Stroke::new(1.0_f32, line()))
                 .show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
                     eyebrow(ui, "IMPORT CUSTOM ICON PACK");
                     ui.label(
                         RichText::new("Supports 7×2, 4×4, or 5×4 sprite sheets (PNG/JPG/WebP), a .zip archive, or a folder of icons.")
                             .size(12.0)
-                            .color(DIM),
+                            .color(dim()),
                     );
                     ui.add_space(6.0);
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new("Pack name").size(12.0).color(DIM));
+                        ui.label(RichText::new("Pack name").size(12.0).color(dim()));
                         ui.add(
                             egui::TextEdit::singleline(&mut self.pack_import_name)
                                 .hint_text("Optional")
@@ -2067,7 +2491,7 @@ impl Dashboard {
                         if ui
                             .add_enabled(
                                 !importing,
-                                egui::Button::new(RichText::new("Import Folder").size(12.5).color(INK))
+                                egui::Button::new(RichText::new("Import Folder").size(12.5).color(ink()))
                                     .min_size(Vec2::new(112.0, 36.0)),
                             )
                             .clicked()
@@ -2090,7 +2514,7 @@ impl Dashboard {
                         if ui
                             .add_enabled(
                                 !importing && !self.pack_import_path.trim().is_empty(),
-                                egui::Button::new(RichText::new("Import path").size(12.0).color(BLUE))
+                                egui::Button::new(RichText::new("Import path").size(12.0).color(accent()))
                                     .min_size(Vec2::new(92.0, 32.0)),
                             )
                             .clicked()
@@ -2126,7 +2550,7 @@ impl Dashboard {
                         panel()
                             .corner_radius(10)
                             .inner_margin(14)
-                            .stroke(egui::Stroke::new(1.0_f32, if active { BLUE } else { LINE }))
+                            .stroke(egui::Stroke::new(1.0_f32, if active { accent() } else { line() }))
                             .show(ui, |ui| {
                                 ui.set_min_width(ui.available_width());
                                 ui.spacing_mut().item_spacing.y = 6.0;
@@ -2146,15 +2570,15 @@ impl Dashboard {
                                             RichText::new(if active { "● ACTIVE" } else { "○ READY" })
                                                 .size(10.0)
                                                 .strong()
-                                                .color(if active { BLUE } else { DIM }),
+                                                .color(if active { accent() } else { dim() }),
                                         );
                                     });
                                 });
-                                ui.label(RichText::new(&pack.name).size(15.5).strong().color(INK));
-                                ui.label(RichText::new(&pack.subtitle).size(11.5).color(DIM));
+                                ui.label(RichText::new(&pack.name).size(15.5).strong().color(ink()));
+                                ui.label(RichText::new(&pack.subtitle).size(11.5).color(dim()));
                                 egui::Frame::new()
-                                    .fill(BLACK)
-                                    .stroke(egui::Stroke::new(1.0_f32, LINE))
+                                    .fill(background())
+                                    .stroke(egui::Stroke::new(1.0_f32, line()))
                                     .corner_radius(8)
                                     .inner_margin(8)
                                     .show(ui, |ui| {
@@ -2178,7 +2602,7 @@ impl Dashboard {
                                             egui::Button::new(
                                                 RichText::new(if active { "Active" } else { "Apply pack" })
                                                     .size(11.5)
-                                                    .color(if active { DIM } else { BLUE }),
+                                                    .color(if active { dim() } else { accent() }),
                                             )
                                             .min_size(Vec2::new(btn_w, 28.0)),
                                         )
@@ -2190,7 +2614,9 @@ impl Dashboard {
                                         && ui
                                             .add(
                                                 egui::Button::new(
-                                                    RichText::new("Delete").size(11.5).color(Color32::from_rgb(255, 164, 180)),
+                                                    RichText::new("Delete")
+                                                        .size(11.5)
+                                                        .color(Color32::from_rgb(255, 164, 180)),
                                                 )
                                                 .min_size(Vec2::new(72.0, 28.0)),
                                             )
@@ -2222,14 +2648,14 @@ impl Dashboard {
         panel()
             .corner_radius(10)
             .inner_margin(14)
-            .stroke(egui::Stroke::new(1.0_f32, LINE))
+            .stroke(egui::Stroke::new(1.0_f32, line()))
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 ui.horizontal_wrapped(|ui| {
                     ui.add(egui::Image::new((active_tex, Vec2::splat(34.0))));
                     ui.vertical(|ui| {
                         eyebrow(ui, "ACTIVE CURSOR");
-                        ui.label(RichText::new(&active_label).size(14.5).strong().color(INK));
+                        ui.label(RichText::new(&active_label).size(14.5).strong().color(ink()));
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.add(
@@ -2241,15 +2667,13 @@ impl Dashboard {
                             let active = self.cursor_style_tab == idx;
                             if ui
                                 .add(
-                                    egui::Button::new(
-                                        RichText::new(label).size(11.5).color(if active { INK } else { DIM }),
-                                    )
-                                    .fill(if active {
-                                        Color32::from_rgb(20, 43, 66)
+                                    egui::Button::new(RichText::new(label).size(11.5).color(if active {
+                                        ink()
                                     } else {
-                                        BLACK
-                                    })
-                                    .stroke(egui::Stroke::new(1.0_f32, if active { BLUE } else { LINE }))
+                                        dim()
+                                    }))
+                                    .fill(if active { tint() } else { background() })
+                                    .stroke(egui::Stroke::new(1.0_f32, if active { accent() } else { line() }))
                                     .corner_radius(8),
                                 )
                                 .clicked()
@@ -2286,22 +2710,18 @@ impl Dashboard {
                         let resp = panel()
                             .corner_radius(10)
                             .inner_margin(10)
-                            .fill(if is_active {
-                                Color32::from_rgb(14, 34, 54)
-                            } else {
-                                SURFACE
-                            })
-                            .stroke(egui::Stroke::new(1.0_f32, if is_active { BLUE } else { LINE }))
+                            .fill(if is_active { tint() } else { surface() })
+                            .stroke(egui::Stroke::new(1.0_f32, if is_active { accent() } else { line() }))
                             .show(ui, |ui| {
                                 ui.set_min_width(ui.available_width());
                                 ui.vertical_centered(|ui| {
                                     ui.add(egui::Image::new((tex, Vec2::splat(44.0))));
                                     ui.add_space(3.0);
-                                    ui.label(
-                                        RichText::new(item.name)
-                                            .size(11.5)
-                                            .color(if is_active { BLUE } else { INK }),
-                                    );
+                                    ui.label(RichText::new(item.name).size(11.5).color(if is_active {
+                                        accent()
+                                    } else {
+                                        ink()
+                                    }));
                                 });
                             })
                             .response
@@ -2345,15 +2765,16 @@ pub(super) fn tile_heading(ui: &mut egui::Ui, icon: usize, title: &str, detail: 
     if compact {
         ui.horizontal(|ui| {
             module_icon(ui, icon, 30.0, on);
-            ui.label(RichText::new(title).size(15.0).strong().color(INK));
+            ui.label(RichText::new(title).size(15.0).strong().color(ink()));
         });
+        ui.label(RichText::new(detail).size(12.0).color(dim()));
     } else {
         ui.vertical_centered(|ui| {
             ui.add_space(5.0);
-            module_icon(ui, icon, 48.0, on);
+            module_icon(ui, icon, 28.0, on);
             ui.add_space(7.0);
-            ui.label(RichText::new(title).size(16.0).strong().color(INK));
-            ui.label(RichText::new(detail).size(11.0).color(DIM));
+            ui.label(RichText::new(title).size(16.0).strong().color(ink()));
+            ui.label(RichText::new(detail).size(11.0).color(dim()));
             ui.add_space(8.0);
         });
     }
@@ -2363,13 +2784,13 @@ fn options_button(ui: &mut egui::Ui, open: bool) -> egui::Response {
     ui.add_sized(
         Vec2::new(ui.available_width(), 28.0),
         egui::Button::new(
-            RichText::new(if open { "OPTIONS  -" } else { "OPTIONS  +" })
+            RichText::new(if open { "Hide settings" } else { "Configure" })
                 .size(10.5)
                 .strong()
-                .color(if open { BLUE } else { DIM }),
+                .color(if open { accent() } else { dim() }),
         )
-        .fill(Color32::from_rgb(17, 25, 36))
-        .stroke(egui::Stroke::new(1.0_f32, LINE))
+        .fill(surface())
+        .stroke(egui::Stroke::new(1.0_f32, line()))
         .corner_radius(4),
     )
 }
@@ -2388,12 +2809,12 @@ pub(super) fn status_bar(ui: &mut egui::Ui, text: &str, on: bool) {
     let label = ui.painter().layout(
         text.to_owned(),
         egui::FontId::proportional(10.0),
-        if on { BLUE } else { DIM },
+        if on { accent() } else { dim() },
         r.width() - 8.0,
     );
     ui.painter()
         .with_clip_rect(r)
-        .galley(r.center() - label.size() * 0.5, label, INK);
+        .galley(r.center() - label.size() * 0.5, label, ink());
 }
 
 struct Module {
@@ -2618,9 +3039,9 @@ fn module_tile(
 ) -> TileResult {
     let m = &MODULES[index];
     let mut result = TileResult::default();
-    let border = if open { BLUE } else { LINE };
+    let border = if open { accent() } else { line() };
     egui::Frame::new()
-        .fill(SURFACE)
+        .fill(surface())
         .stroke(egui::Stroke::new(1.0_f32, border))
         .corner_radius(10)
         .inner_margin(16)
@@ -2643,8 +3064,8 @@ fn module_tile(
                 ui.add_space(8.0);
                 ui.separator();
                 eyebrow(ui, "MODULE OPTIONS");
-                ui.label(RichText::new(m.description).size(12.0).color(INK));
-                ui.label(RichText::new(m.requirement).size(11.0).color(BLUE));
+                ui.label(RichText::new(m.description).size(12.0).color(ink()));
+                ui.label(RichText::new(m.requirement).size(11.0).color(accent()));
                 let mut next = draft.unwrap_or(enabled);
                 ui.add_enabled_ui(editable, |ui| {
                     if ui
@@ -2669,17 +3090,17 @@ fn module_tile(
                     ui.label(
                         RichText::new("Available when voice is stopped and setup is complete.")
                             .size(10.0)
-                            .color(DIM),
+                            .color(dim()),
                     );
                 } else if draft.is_some_and(|v| v != enabled) {
                     ui.label(
                         RichText::new("Unsaved · applies to the next session")
                             .size(10.0)
-                            .color(BLUE),
+                            .color(accent()),
                     );
                 }
                 ui.add_space(4.0);
-                ui.label(RichText::new(m.example).size(11.0).italics().color(DIM));
+                ui.label(RichText::new(m.example).size(11.0).italics().color(dim()));
             };
             if ui.style().animation_time == 0.0 {
                 if open {
@@ -2697,7 +3118,7 @@ fn module_icon(ui: &mut egui::Ui, index: usize, size: f32, enabled: bool) {
     let p = ui.painter();
     let c = r.center();
     let s = size * 0.29;
-    let color = if enabled { BLUE } else { DIM };
+    let color = if enabled { accent() } else { dim() };
     let stroke = egui::Stroke::new(1.7_f32, color);
     p.rect_filled(r, 12.0, Color32::from_rgb(14, 30, 46));
     let point = |x: f32, y: f32| c + Vec2::new(x * s, y * s);
@@ -2836,32 +3257,19 @@ fn module_icon(ui: &mut egui::Ui, index: usize, size: f32, enabled: bool) {
     }
 }
 
-fn lunar_landscape(painter: &egui::Painter, r: egui::Rect) {
-    let p = painter.with_clip_rect(r);
-    let c = r.min + Vec2::new(r.width() * 0.63, 58.0);
-    for radius in [45.0, 56.0, 75.0] {
-        p.circle_stroke(c, radius, egui::Stroke::new(1.0_f32, Color32::from_rgb(20, 39, 59)));
+fn lunar_landscape(p: &egui::Painter, r: egui::Rect) {
+    let p = p.with_clip_rect(r);
+    let center = r.center();
+    for radius in [34.0, 49.0, 66.0] {
+        p.circle_stroke(center, radius, egui::Stroke::new(1.0_f32, line()));
     }
-    p.circle_filled(c, 33.0, BLUE);
-    p.circle_filled(c + Vec2::new(14.0, -10.0), 30.0, Color32::from_rgb(9, 17, 28));
-    for (x, y) in [(0.08, 0.18), (0.26, 0.35), (0.91, 0.15), (0.86, 0.47), (0.35, 0.05)] {
-        p.circle_filled(r.min + Vec2::new(r.width() * x, r.height() * y), 1.4, DIM);
-    }
-    for layer in 0..3 {
-        let y = r.bottom() - layer as f32 * 13.0;
-        let pts = vec![
-            egui::pos2(r.left(), y),
-            egui::pos2(r.left() + 56.0, y - 28.0),
-            egui::pos2(r.left() + 105.0, y - 9.0),
-            egui::pos2(r.left() + 160.0, y - 42.0),
-            egui::pos2(r.right(), y - 6.0),
-        ];
-        p.add(egui::Shape::line(
-            pts,
-            egui::Stroke::new(1.0_f32, if layer == 2 { BLUE } else { LINE }),
-        ));
+    p.circle_filled(center, 25.0, accent());
+    p.circle_filled(center + Vec2::new(12.0, -8.0), 23.0, tint());
+    for (offset, radius) in [(Vec2::new(-45.0, -20.0), 4.0), (Vec2::new(54.0, 36.0), 3.0), (Vec2::new(5.0, -65.0), 2.0)] {
+        p.circle_filled(center + offset, radius, accent());
     }
 }
+
 
 // Run explicitly to capture the real native renderer, without starting any backend.
 #[cfg(debug_assertions)]
@@ -2875,7 +3283,7 @@ pub(super) fn capture_preview() {
             if std::env::var_os("FREEDIVE_CAPTURE_SECTION").is_some() {
                 let _palette = PaletteScope::enter();
                 egui::CentralPanel::default()
-                    .frame(egui::Frame::new().fill(BLACK).inner_margin(20))
+                    .frame(egui::Frame::new().fill(background()).inner_margin(20))
                     .show(ctx, |ui| {
                         apply_style(ui);
                         ui.heading("Lunar layout preview");
@@ -2975,6 +3383,134 @@ pub(super) fn capture_preview() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn themes_are_unique_readable_and_scoped() {
+        fn luminance(c: Color32) -> f32 {
+            let linear = |v: u8| {
+                let v = v as f32 / 255.0;
+                if v <= 0.04045 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * linear(c.r()) + 0.7152 * linear(c.g()) + 0.0722 * linear(c.b())
+        }
+        fn contrast(a: Color32, b: Color32) -> f32 {
+            let (a, b) = (luminance(a), luminance(b));
+            (a.max(b) + 0.05) / (a.min(b) + 0.05)
+        }
+        let mut ids = std::collections::HashSet::new();
+        assert_eq!(themes::THEMES.len(), 60);
+        for (i, t) in themes::THEMES.iter().enumerate() {
+            assert!(ids.insert(t.id));
+            let previous = background();
+            {
+                let _scope = PaletteScope::with_theme(i);
+                assert_eq!(color(PANEL), themes::rgb(t.surface));
+                assert_eq!(color(SKY), themes::rgb(t.accent));
+                for fg in [ink(), dim(), accent()] {
+                    assert!(contrast(fg, surface()) >= 4.5, "unreadable {}", t.name);
+                }
+                assert!(contrast(background(), accent()) >= 4.5);
+            }
+            assert!(!active());
+            assert_eq!(background(), previous);
+            assert_eq!(color(PANEL), PANEL);
+        }
+        assert_eq!(themes::index("unknown-theme"), 0);
+    }
+
+    #[test]
+    fn redesigned_sections_render_without_mutating_settings() {
+        let ctx = egui::Context::default();
+        let mut app = Dashboard::new_with_backend(&ctx, false);
+        app.lunar.enabled = true;
+        app.lunar.reduced_motion = true;
+        app.lunar.voice_mic_open = true;
+        app.lunar.voice_stt_open = true;
+        app.lunar.voice_overlay_open = true;
+        app.lunar.tts_options = true;
+        app.lunar.settings_live_open = true;
+        app.lunar.settings_system_open = true;
+        let before = (app.model.clone(), app.key.clone(), app.ptt, app.mod_tts);
+        for width in [620.0, 1100.0, 1650.0] {
+            for t in themes::THEMES {
+                app.lunar.colour_theme = t.id.into();
+                for (page, sections) in [(Tab::Voice, 4), (Tab::Settings, 3), (Tab::Lunar, 1)] {
+                    app.page = page;
+                    app.appearance_subtab = 1;
+                    app.packs_subtab = 2;
+                    for section in 0..sections {
+                        app.lunar.voice_section = section;
+                        app.lunar.settings_section = section;
+                        let out = ctx.run(
+                            egui::RawInput {
+                                screen_rect: Some(egui::Rect::from_min_size(
+                                    egui::Pos2::ZERO,
+                                    Vec2::new(width, 1600.0),
+                                )),
+                                ..Default::default()
+                            },
+                            |ctx| app.lunar_shell(ctx),
+                        );
+                        assert!(!out.shapes.is_empty());
+                        assert!(app.workers.is_empty());
+                        assert!(!active());
+                    }
+                }
+            }
+        }
+        assert_eq!((app.model.clone(), app.key.clone(), app.ptt, app.mod_tts), before);
+    }
+
+    #[test]
+    fn models_sections_preserve_configuration_and_hide_catalog_until_requested() {
+        for provider in ["embedded_local", "gemini", "openrouter", "chatgpt", "ollama"] {
+            let ctx = egui::Context::default();
+            let mut app = Dashboard::new_with_backend(&ctx, false);
+            app.switch_provider(provider);
+            app.model = "my-selected-model".into();
+            app.key = "test-unsaved-key".into();
+            app.key_dirty = true;
+            app.lunar.reduced_motion = true;
+            let original_url = app.url.clone();
+            for expanded in [false, true, false] {
+                app.lunar.models_provider_open = expanded;
+                app.lunar.models_access_open = expanded;
+                app.lunar.local_models_open = expanded;
+                app.lunar.models_catalog_open = expanded;
+                let out = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(920.0, 5000.0))),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| app.lunar_models(ui));
+                    },
+                );
+                let texts: Vec<_> = out
+                    .shapes
+                    .iter()
+                    .filter_map(|s| match &s.shape {
+                        egui::epaint::Shape::Text(t) => Some(t.galley.text()),
+                        _ => None,
+                    })
+                    .collect();
+                assert!(texts.contains(&"CURRENT SETUP"));
+                assert_eq!(texts.contains(&"ALL PROVIDERS"), expanded);
+                assert_eq!(texts.contains(&"ACCOUNT & CREDENTIALS"), expanded);
+                assert_eq!(texts.contains(&"CHOOSE PROVIDER & MODEL"), expanded);
+                assert_eq!(app.provider, provider);
+                assert_eq!(app.model, "my-selected-model");
+                assert_eq!(app.key, "test-unsaved-key");
+                assert!(app.key_dirty);
+                assert_eq!(app.url, original_url);
+                assert!(app.workers.is_empty());
+            }
+        }
+    }
 
     #[test]
     fn model_grid_filters_without_changing_configuration_or_starting_workers() {
@@ -3078,6 +3614,7 @@ mod tests {
     fn local_models_and_new_modules_render_in_classic_and_lunar() {
         let ctx = egui::Context::default();
         let mut app = Dashboard::new_with_backend(&ctx, false);
+        app.lunar.home_modules = true;
         assert!(app.include_overlay_in_screenshots);
         assert!(app.mod_docs && app.mod_capture_tools && app.mod_semantic_search);
         assert!(!app.mod_local_llm && !app.mod_ui_tars);
@@ -3281,9 +3818,11 @@ mod tests {
             reduced_motion: true,
             ..Default::default()
         };
+        appearance.colour_theme = "forest".to_owned();
         appearance.save_to(&path).unwrap();
         let restored = Appearance::load_from(&path);
         assert!(restored.enabled && restored.compact && restored.reduced_motion);
+        assert_eq!(restored.colour_theme, "forest");
         appearance.enabled = false;
         appearance.save_to(&path).unwrap();
         assert!(!Appearance::load_from(&path).enabled);
@@ -3316,6 +3855,7 @@ mod tests {
     fn options_click_opens_only_that_module_without_navigation() {
         let ctx = egui::Context::default();
         let mut app = Dashboard::new_with_backend(&ctx, false);
+        app.lunar.home_modules = true;
         app.lunar.reduced_motion = true;
         let mut draw = |events: Vec<egui::Event>, time: f64| {
             ctx.run(
@@ -3336,7 +3876,7 @@ mod tests {
             .iter()
             .find_map(|shape| {
                 if let egui::epaint::Shape::Text(text) = &shape.shape
-                    && text.galley.text() == "OPTIONS  +"
+                    && text.galley.text() == "Configure"
                 {
                     return Some(text.pos + text.galley.size() * 0.5);
                 }
@@ -3378,6 +3918,7 @@ mod tests {
             for compact in [false, true] {
                 app.lunar.compact = compact;
                 for index in 0..8 {
+                    app.lunar.home_modules = true;
                     app.lunar.expanded = Some(index);
                     for frame in 0..3 {
                         let input = egui::RawInput {
@@ -3431,7 +3972,10 @@ mod tests {
                     _ => None,
                 })
                 .collect();
-            assert!(!texts.contains(&"Original UI"), "footer must not show Original UI button");
+            assert!(
+                !texts.contains(&"Original UI"),
+                "footer must not show Original UI button"
+            );
             assert!(app.workers.is_empty());
         }
     }
@@ -3449,6 +3993,7 @@ mod tests {
 
         let ctx = egui::Context::default();
         let mut app = Dashboard::new_with_backend(&ctx, false);
+        app.lunar = Appearance::with_defaults();
         assert_eq!(app.lunar.icon_pack, "pixel");
 
         // Settings must NOT show Texture and Resource Packs anymore
@@ -3500,12 +4045,16 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert!(lunar_texts.contains(&"Texture and Resource Packs"));
+        assert!(lunar_texts.contains(&"Texture and Resource Packs"), "{lunar_texts:?}");
         assert!(lunar_texts.contains(&"Icon Packs"));
         assert!(lunar_texts.contains(&"Cursors"));
-        assert!(lunar_texts.contains(&"+ Import custom pack"));
+        assert!(lunar_texts.contains(&"+ Import custom pack"), "{lunar_texts:?}");
         for pack in icons::BuiltinPack::ALL {
-            assert!(lunar_texts.contains(&pack.name()), "missing pack in Lunar UI: {}", pack.name());
+            assert!(
+                lunar_texts.contains(&pack.name()),
+                "missing pack in Lunar UI: {}",
+                pack.name()
+            );
         }
 
         // Appearance -> Texture and Resource Packs -> Cursors in Lunar UI
@@ -3556,7 +4105,11 @@ mod tests {
         assert!(classic_texts.contains(&"Icon Packs"));
         assert!(classic_texts.contains(&"Cursors"));
         for pack in icons::BuiltinPack::ALL {
-            assert!(classic_texts.contains(&pack.name()), "missing pack in Classic UI: {}", pack.name());
+            assert!(
+                classic_texts.contains(&pack.name()),
+                "missing pack in Classic UI: {}",
+                pack.name()
+            );
         }
         app.packs_subtab = 1;
         let cursor_classic_out = ctx.run(
@@ -3588,6 +4141,7 @@ mod tests {
         // Open all drawers & sub-panels to verify zero panics or clipping glitches across every state
         app.lunar.models_provider_open = true;
         app.lunar.models_access_open = true;
+        app.lunar.models_catalog_open = true;
         app.lunar.local_models_open = true;
         app.lunar.voice_mic_open = true;
         app.lunar.voice_stt_open = true;

@@ -71,6 +71,7 @@ from ..tasks import TaskStore
 from ..telemetry import Telemetry
 from ..types import Frame
 from ..platforms import resolve_platform
+from .. import som_local
 from .prompt import build_context, compact_system_prompt, is_compact_model, system_prompt
 from .stream_guard import StreamGuard
 
@@ -189,9 +190,20 @@ class SanitizingLineParser:
     """Wraps `LineParser` with incremental `<think>`/`<thought>`/`<thinking>` stripping
     and markdown/prose line normalization so all providers parse identically."""
 
-    def __init__(self, *, width: int | None = None, height: int | None = None, space: str = "pixels", elements=None):
+    def __init__(
+        self,
+        *,
+        width: int | None = None,
+        height: int | None = None,
+        space: str = "pixels",
+        elements=None,
+        som_marks=None,
+    ):
         self._think = ThinkStripper()
         self._raw_buf = ""
+        self._width = width or 1280
+        self._height = height or 720
+        self._som_marks = som_marks or {}
         self._parser = LineParser(width=width, height=height, space=space, elements=elements)
 
     @property
@@ -214,6 +226,8 @@ class SanitizingLineParser:
         cleaned = clean_command_line(line)
         if cleaned is None:
             return []
+        if self._som_marks:
+            cleaned = som_local.resolve_mark_line(cleaned, self._som_marks, self._width, self._height)
         return self._parser.feed(cleaned + "\n")
 
     def feed(self, chunk: str) -> list[Parsed]:
@@ -239,6 +253,8 @@ class SanitizingLineParser:
         if rem.strip():
             cleaned = clean_command_line(rem)
             if cleaned is not None:
+                if self._som_marks:
+                    cleaned = som_local.resolve_mark_line(cleaned, self._som_marks, self._width, self._height)
                 out.extend(self._parser.feed(cleaned))
                 out.extend(self._parser.flush())
         return out
@@ -1913,6 +1929,14 @@ class Brain:
         self.feedback = []
         images = list(frames) + self.extra_images
         self.extra_images = []
+        som_marks = {}
+        if som_local.should_annotate(getattr(self.provider, "name", ""), self.task, has_ax_table=bool(table)):
+            try:
+                tagged_frame, som_marks = await asyncio.to_thread(som_local.annotate_frame, frame)
+                if som_marks and images:
+                    images[len(frames) - 1] = tagged_frame
+            except Exception:
+                som_marks = {}
         if is_compact_model(getattr(self.provider, "name", "")):
             prompt = compact_system_prompt(platform=self.cfg.platform, draw=self.cfg.draw)
         else:
@@ -1927,10 +1951,13 @@ class Brain:
                 draw=self.cfg.draw,
                 draw_visible=self.cfg.draw_visible,
             )
+        if som_marks:
+            prompt = prompt.rstrip() + "\n" + som_local.prompt_hint(som_marks) + "\n"
         messages = [Message("system", prompt), Message("user", context)]
         self.print(
             f"turn {turn}: frame #{frame.seq} age {1000 * (request_t - obs_t):.0f} ms, "
             f"{frame.width}x{frame.height}, {len(frame.jpeg) // 1024} KB -> {self.provider.name}"
+            + (f" (SoM: {len(som_marks)} tags)" if som_marks else "")
         )
         self._log(
             "turn",
@@ -1943,7 +1970,11 @@ class Brain:
         )
 
         parser = SanitizingLineParser(
-            width=frame.width, height=frame.height, space=self.space, elements=table if table else None
+            width=frame.width,
+            height=frame.height,
+            space=self.space,
+            elements=table if table else None,
+            som_marks=som_marks,
         )
         queue: asyncio.Queue = asyncio.Queue()
         n_cmds = 0

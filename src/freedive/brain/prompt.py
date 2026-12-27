@@ -26,19 +26,25 @@ def is_compact_model(provider_name: str | None) -> bool:
 
 
 def compact_system_prompt(platform: str | None = None, *, draw: bool = True) -> str:
-    """Concise system prompt for small local vision models (e.g. SmolVLM-500M, Gemma 3 4B)."""
+    """Concise system prompt for small local vision models (e.g. SmolVLM-500M, Gemma 3 4B, Qwen2.5-VL-3B)."""
     plat = resolve_platform(platform)
     os_name = PLATFORM_NAMES[plat]
     mod = "cmd" if plat == "darwin" else "ctrl"
-    draw_line = 'box X Y W H "label" | circle X Y R "label" | arrow X1 Y1 X2 Y2\n' if draw else ""
+    draw_block = (
+        'box X Y W H "label" | circle X Y R "label" | arrow X1 Y1 X2 Y2\n'
+        "To circle, highlight, or point at something on screen, emit the draw command (center X Y and radius R in pixels) then done.\n"
+        if draw
+        else ""
+    )
     return (
-        f"You are FreeDive on {os_name}. Look at the screenshot and reply with short command lines ONLY.\n"
+        f"You are FreeDive on {os_name}. Look at the screenshot and reply with short command lines ONLY (no prose, no markdown).\n"
+        "Coordinates are integer pixels in the attached screenshot (origin top-left).\n"
         "Commands:\n"
-        'done "your brief answer"   (use this to answer questions about the screen)\n'
+        'done "your brief answer"   (use this to finish or answer questions about the screen)\n'
         'say "short reply"\n'
         "click X Y | double X Y | move X Y | scroll X Y 0 300\n"
         f'type "text" | press {mod}+l | press return\n'
-        f"{draw_line}"
+        f"{draw_block}"
         'If the user asks what is on the screen, reply with: done "<concise description>"\n'
     )
 
@@ -69,7 +75,7 @@ _LINUX_SHORTCUTS = """- Press win (the Super key) to open the app search, ctrl+l
 - Use ctrl+c and ctrl+v for the clipboard. press del removes the next character, press backspace the previous one.
 - Shift+Delete deletes files permanently in file managers. Never use destructive shell commands."""
 
-_TEMPLATE = """You are Freefall, an agent that operates a {os_name} computer for the user by emitting short command lines. Each line is executed the moment you finish writing it, while you keep writing.
+_TEMPLATE = """You are FreeDive, an agent that operates a {os_name} computer for the user by emitting short command lines. Each line is executed the moment you finish writing it, while you keep writing.
 
 Reply with command lines ONLY: one command per line, no prose, no numbering, no markdown, no code fences.
 

@@ -28,7 +28,7 @@ const TEXT_MAIN: Color32 = Color32::from_rgb(226, 236, 245);
 const MUTED: Color32 = Color32::from_rgb(142, 163, 184);
 const OK_MINT: Color32 = Color32::from_rgb(111, 214, 168);
 const ERR_SOFT: Color32 = Color32::from_rgb(232, 139, 139);
-const VERSION_TAG: &str = "v5.5.5 · noob da";
+const VERSION_TAG: &str = "v5.10.5 · noob da";
 const SPLASH_SECS: f32 = 10.0;
 
 const SPLASH_LOGO_RGBA: &[u8] = include_bytes!("../../../assets/theme/raw/splash_logo_256.rgba");
@@ -69,8 +69,8 @@ impl ThemeTextures {
             )
         };
         Self {
-            splash_logo: load_tex("freedive_splash_logo", [256, 256], SPLASH_LOGO_RGBA),
-            emblem: load_tex("freedive_emblem", [64, 64], EMBLEM_RGBA),
+            splash_logo: load_tex("freedive_splash_logo", [512, 512], SPLASH_LOGO_RGBA),
+            emblem: load_tex("freedive_emblem", [128, 128], EMBLEM_RGBA),
             icons: icons::IconAtlas::load(ctx),
             cursors: cursors::CursorAtlas::new(),
         }
@@ -1650,9 +1650,34 @@ impl Dashboard {
             if let Some(diag) = ev.get("diagnostics").and_then(Value::as_object)
                 && let Some(text) = diag.get("text").and_then(Value::as_str)
             {
-                self.diagnostics_text = text.into();
-                self.ctx.copy_text(text.to_owned());
-                self.status = "Diagnostics copied to clipboard (secrets redacted)".into();
+                let mut report = String::from(text);
+                if !self.error.trim().is_empty() {
+                    report.push_str("\n\n=== Active Error ===\n");
+                    report.push_str(self.error.trim());
+                }
+                if !self.logs.is_empty() {
+                    report.push_str("\n\n=== Recent Session Log ===\n");
+                    let start = self.logs.len().saturating_sub(120);
+                    for line in self.logs.iter().skip(start) {
+                        report.push_str(line);
+                        report.push('\n');
+                    }
+                }
+                self.diagnostics_text = report.clone();
+                self.ctx.copy_text(report.clone());
+                let saved_path = std::env::var_os("XDG_CACHE_HOME")
+                    .map(PathBuf::from)
+                    .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
+                    .map(|p| p.join("freedive/diagnostics-latest.txt"));
+                if let Some(path) = saved_path {
+                    if let Some(parent) = path.parent() {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
+                    let _ = std::fs::write(&path, &report);
+                    self.status = format!("Diagnostics copied & saved to {}", path.display());
+                } else {
+                    self.status = "Diagnostics copied to clipboard (secrets redacted)".into();
+                }
             }
             if let Some(imported) = ev.get("icon_pack_imported").and_then(Value::as_object)
                 && let Some(id) = imported.get("id").and_then(Value::as_str)
@@ -2063,6 +2088,16 @@ impl Dashboard {
                     .min_size(Vec2::new(124.0, 36.0));
                     if ui.add_enabled(ptt_enabled, ptt_btn).clicked() {
                         self.control("ptt");
+                    }
+                    let diag_busy = self.workers.iter().any(|w| w.source == "diagnostics");
+                    if ui
+                        .add_enabled(
+                            self.initialized && !diag_busy,
+                            secondary_btn("Copy Diagnostics").min_size(Vec2::new(124.0, 36.0)),
+                        )
+                        .clicked()
+                    {
+                        self.request("diagnostics");
                     }
                     ui.add_space(6.0);
                     egui::Frame::new()
@@ -3438,7 +3473,7 @@ impl Dashboard {
 
     fn resource_packs_classic(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
-            for (idx, label) in [(0usize, "Icon Packs"), (1usize, "Cursors")] {
+            for (idx, label) in [(0usize, "Icon Packs"), (1usize, "Cursors"), (2usize, "Colour & theme")] {
                 let active = self.packs_subtab == idx;
                 let btn = egui::Button::new(
                     RichText::new(label)
@@ -3458,6 +3493,10 @@ impl Dashboard {
             }
         });
         ui.add_space(6.0);
+        if self.packs_subtab == 2 {
+            self.lunar_colour_themes(ui);
+            return;
+        }
         if self.packs_subtab == 1 {
             self.cursor_packs_classic(ui);
             return;

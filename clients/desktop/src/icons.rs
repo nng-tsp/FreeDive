@@ -65,8 +65,8 @@ impl BuiltinPack {
             Self::Wireframe => "Minimal Wireframe Pack",
             Self::NeonLine => "Neon Line Pack",
             Self::NeonRing => "Neon Ring Pack",
-            Self::LofiTiles => "Lo-Fi 32-Bit Tiles",
-            Self::CyberTiles => "Cyber 32-Bit Tiles",
+            Self::LofiTiles => "Lo-Fi 32-Bit",
+            Self::CyberTiles => "Cyber 32-Bit",
         }
     }
 
@@ -78,8 +78,8 @@ impl BuiltinPack {
             Self::Wireframe => "Clean minimal cyan outline icons.",
             Self::NeonLine => "Glowing electric-cyan line-art icons.",
             Self::NeonRing => "Glowing circular neon badge icons.",
-            Self::LofiTiles => "Retro 32-bit pixel-art framed badge tiles.",
-            Self::CyberTiles => "Dark cyber 32-bit pixel-art framed badge tiles.",
+            Self::LofiTiles => "Borderless 32-bit retro pixel icons synced to Lunar.",
+            Self::CyberTiles => "Borderless 32-bit cyber icons synced to Lunar.",
         }
     }
 
@@ -309,7 +309,7 @@ impl IconAtlas {
             std::array::from_fn(|i| {
                 ctx.load_texture(
                     format!("freedive_icon_{prefix}_{i}"),
-                    egui::ColorImage::from_rgba_unmultiplied([64, 64], bytes[i]),
+                    egui::ColorImage::from_rgba_unmultiplied([128, 128], bytes[i]),
                     opts,
                 )
             })

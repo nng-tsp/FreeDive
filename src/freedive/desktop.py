@@ -327,12 +327,38 @@ def settings(req):
 
 
 def devices():
+    seen: list[str] = []
     try:
         result = subprocess.check_output(["pw-dump"], timeout=4, stderr=subprocess.DEVNULL)
         for node in json.loads(result):
             props = (node.get("info") or {}).get("props", {})
-            if props.get("media.class") == "Audio/Source" and props.get("node.name"):
-                yield props["node.name"]
+            name = props.get("node.name")
+            if props.get("media.class") == "Audio/Source" and name and name not in seen:
+                seen.append(name)
+                yield name
+    except (OSError, subprocess.SubprocessError, ValueError):
+        pass
+    if seen:
+        return
+    try:
+        result = subprocess.check_output(["pactl", "list", "short", "sources"], timeout=3, stderr=subprocess.DEVNULL, text=True)
+        for line in result.splitlines():
+            parts = line.split("\t")
+            if len(parts) >= 2 and parts[1] and not parts[1].endswith(".monitor") and parts[1] not in seen:
+                seen.append(parts[1])
+                yield parts[1]
+    except (OSError, subprocess.SubprocessError, ValueError):
+        pass
+    if seen:
+        return
+    try:
+        result = subprocess.check_output(["arecord", "-L"], timeout=3, stderr=subprocess.DEVNULL, text=True)
+        for line in result.splitlines():
+            if line and not line[0].isspace() and line not in ("null", "default") and line not in seen:
+                seen.append(line)
+                yield line
+                if len(seen) >= 8:
+                    return
     except (OSError, subprocess.SubprocessError, ValueError):
         return
 
@@ -766,6 +792,8 @@ def session(req, standby=False):
     stt_done = threading.Event()
     ocr_done = threading.Event()
     stt_ok_flag = False
+    stt_downloading = False
+    stt_dl_pct: int | None = None
     ocr_ok_flag = False
     tts_ok_flag = False
     prewarm_lock = threading.Lock()
@@ -829,16 +857,30 @@ def session(req, standby=False):
                           "pipewire": pw_ok_flag, "brain": True,
                           "stt": stt_ok_flag, "ocr": ocr_ok_flag, "tts": tts_ok_flag})
         else:
-            pct = 0.86 if (stt_done.is_set() or ocr_done.is_set()) else 0.70
-            label = "Warming RapidOCR…" if stt_done.is_set() else "Warming Parakeet-TDT & RapidOCR…"
-            emit(prewarm={"stage": "stt", "pct": pct, "label": label,
+            if stt_downloading and not stt_done.is_set():
+                pct = 0.55 + (0.30 * (stt_dl_pct or 0) / 100.0)
+                label = (
+                    f"Downloading local speech model ({stt_dl_pct}%)…"
+                    if stt_dl_pct is not None
+                    else "Downloading local speech model (first run)…"
+                )
+            elif stt_done.is_set():
+                pct = 0.86
+                label = "Warming RapidOCR…"
+            elif ocr_done.is_set():
+                pct = 0.86
+                label = "Warming Parakeet-TDT speech engine…"
+            else:
+                pct = 0.70
+                label = "Warming Parakeet-TDT & RapidOCR…"
+            emit(prewarm={"stage": "stt", "pct": round(pct, 2), "label": label,
                           "pipewire": pw_ok_flag, "brain": True,
                           "stt": stt_ok_flag, "ocr": ocr_ok_flag, "tts": tts_ok_flag})
 
     last_client_err = ""
 
     def forward(pipe):
-        nonlocal stt_ok_flag, ocr_ok_flag, tts_ok_flag, last_client_err
+        nonlocal stt_ok_flag, stt_downloading, stt_dl_pct, ocr_ok_flag, tts_ok_flag, last_client_err
         with pipe:
             for line in pipe:
                 for value in hidden_sorted:
@@ -852,13 +894,22 @@ def session(req, standby=False):
                     with prewarm_lock:
                         if not stt_done.is_set() and "[stt] loaded " in clean:
                             stt_ok_flag = True
+                            stt_downloading = False
+                            stt_dl_pct = None
                             stt_done.set()
                             changed = True
                         elif not stt_done.is_set() and "[stt] downloading" in low:
-                            emit(prewarm={"stage": "stt", "pct": 0.55, "label": "Downloading local speech model (first run)…",
-                                          "pipewire": pw_ok_flag, "brain": True,
-                                          "stt": False, "ocr": ocr_ok_flag, "tts": tts_ok_flag})
+                            stt_downloading = True
+                            changed = True
+                        elif not stt_done.is_set() and stt_downloading and clean.startswith("[stt] ") and "%" in clean:
+                            m_pct = re.search(r":\s*(\d{1,3})%", clean)
+                            if m_pct:
+                                new_pct = min(100, int(m_pct.group(1)))
+                                if new_pct != stt_dl_pct:
+                                    stt_dl_pct = new_pct
+                                    changed = True
                         elif not stt_done.is_set() and "[stt] warmup error" in clean:
+                            stt_downloading = False
                             stt_done.set()
                             changed = True
                         elif not ocr_done.is_set() and "[ocr] loaded " in clean:
@@ -1311,7 +1362,7 @@ def build_diagnostics() -> dict:
     cached_engines = {e: sherpa_local.engine_cached(e) for e in sherpa_local.ENGINE_SPECS}
     primary, secondary = sherpa_local.resolve_auto_engines()
     payload = {
-        "app": "FreeDive v5.5.5 · noob da",
+        "app": "FreeDive v5.10.5 · noob da",
         "os": f"{platform.system()} {platform.release()} ({platform.machine()})",
         "python": platform.python_version(),
         "ram_gib": round(sherpa_local._system_ram_gib(), 2),
@@ -1332,8 +1383,15 @@ def build_diagnostics() -> dict:
 
 
 def _ensure_embedded_local_running(req: dict) -> None:
-    """Auto-start llama-server when the user tests or launches with Built-in Local Engine."""
-    if str(req.get("provider") or "").strip() != "embedded_local":
+    """Auto-start llama-server or local ollama serve when testing/launching local providers."""
+    vendor = str(req.get("provider") or "").strip()
+    if vendor == "ollama":
+        from . import local_runtime
+
+        raw_url = str(req.get("url") or DEFAULT_BASE_URLS["ollama"]).strip()
+        local_runtime.ensure_ollama_running(raw_url)
+        return
+    if vendor != "embedded_local":
         return
     from . import local_runtime
 
@@ -1454,7 +1512,60 @@ def main():
     elif action == "catalog":
         if vendor == "openrouter":
             models = asyncio.run(catalog())
-        elif vendor in CLOUD_CATALOG_VENDORS:
+        elif vendor == "embedded_local":
+            from . import local_runtime
+
+            hw = local_runtime.detect_hardware()
+            rec = local_runtime.recommend_models(hw)
+            installed_ids = [m["id"] for m in rec if m.get("installed")]
+            models = installed_ids if installed_ids else [m["id"] for m in rec]
+        elif vendor == "chatgpt":
+            models = ["gpt-5.4", "gpt-5.4-mini", "gpt-5.3-codex", "gpt-4.1", "o4-mini"]
+        elif vendor == "gemini":
+            token = (req.get("key") or "").strip()
+            if not token:
+                try:
+                    token = credential("load", account_key("gemini", ""))[0].strip()
+                except UserError:
+                    token = ""
+            if not token:
+                token = (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or "").strip()
+            if token:
+                data = httpx.get(
+                    "https://generativelanguage.googleapis.com/v1beta/models",
+                    params={"key": token},
+                    timeout=8,
+                ).raise_for_status().json()
+                items = data.get("models") if isinstance(data, dict) else []
+                models = sorted(
+                    m["name"].removeprefix("models/")
+                    for m in items
+                    if isinstance(m, dict)
+                    and isinstance(m.get("name"), str)
+                    and "generateContent" in (m.get("supportedGenerationMethods") or [])
+                )
+            else:
+                models = ["gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"]
+        elif vendor == "anthropic":
+            token = (req.get("key") or "").strip()
+            if not token:
+                try:
+                    token = credential("load", account_key("anthropic", ""))[0].strip()
+                except UserError:
+                    token = ""
+            if not token:
+                token = (os.environ.get("ANTHROPIC_API_KEY") or "").strip()
+            if token:
+                data = httpx.get(
+                    "https://api.anthropic.com/v1/models",
+                    headers={"x-api-key": token, "anthropic-version": "2023-06-01"},
+                    timeout=8,
+                ).raise_for_status().json()
+                items = data.get("data") if isinstance(data, dict) else []
+                models = sorted(m["id"] for m in items if isinstance(m, dict) and isinstance(m.get("id"), str))
+            else:
+                models = ["claude-sonnet-4-5", "claude-3-7-sonnet-latest", "claude-3-5-haiku-latest"]
+        elif vendor in CLOUD_CATALOG_VENDORS or vendor in ("openai", "deepseek", "vercel"):
             base = DEFAULT_BASE_URLS[vendor].rstrip("/")
             token = (req.get("key") or "").strip()
             if not token:
@@ -1469,13 +1580,18 @@ def main():
                 raise UserError("Unexpected model catalog response")
             models = [m["id"] for m in items if isinstance(m, dict) and isinstance(m.get("id"), str) and m["id"]]
             models.sort()
-        else:
-            url = httpx.URL(req["url"])
+        elif vendor in LOCAL:
+            raw_url = (req.get("url") or DEFAULT_BASE_URLS.get(vendor, "")).strip()
+            url = httpx.URL(raw_url)
             if not _is_loopback(url.host):
                 raise UserError("Use a custom model ID for remote servers")
+            if vendor == "ollama":
+                from . import local_runtime
+
+                local_runtime.ensure_ollama_running(raw_url)
             token = (req.get("key") or "").strip()
             if not token:
-                token = credential("load", account_key(vendor, req["url"]))[0]
+                token = credential("load", account_key(vendor, raw_url))[0]
             headers = {"Authorization": f"Bearer {token}"} if token else {}
             ollama = vendor == "ollama"
             endpoint = str(url).rstrip("/")
@@ -1488,6 +1604,8 @@ def main():
                 raise UserError("Unexpected model catalog response")
             field = "name" if ollama else "id"
             models = [m[field] for m in items if isinstance(m, dict) and isinstance(m.get(field), str) and m[field]]
+        else:
+            raise UserError("Use a custom model ID for this provider")
         emit(models=models, status=f"{len(models)} models available")
     elif action == "openrouter_login":
         storage_status, api_key = run_openrouter_oauth()

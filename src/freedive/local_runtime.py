@@ -296,6 +296,43 @@ OLLAMA_VISION_MODELS: list[dict[str, Any]] = [
 ]
 
 
+def ensure_ollama_running(base_url: str = "http://localhost:11434/v1", *, client: httpx.Client | None = None) -> bool:
+    """Auto-start local ``ollama serve`` when installed and loopback port isn't responding yet."""
+    root_url = (base_url or "http://localhost:11434/v1").rstrip("/").removesuffix("/v1")
+    owns_client = client is None
+    http = client if client is not None else httpx.Client(timeout=httpx.Timeout(2.0), trust_env=False)
+    try:
+        try:
+            http.get(f"{root_url}/api/tags", timeout=1.5).raise_for_status()
+            return True
+        except httpx.HTTPError:
+            pass
+        ollama_bin = shutil.which("ollama")
+        if not ollama_bin or ("127.0.0.1" not in root_url and "localhost" not in root_url):
+            return False
+        try:
+            subprocess.Popen(
+                [ollama_bin, "serve"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        except OSError:
+            return False
+        deadline = time.monotonic() + 8.0
+        while time.monotonic() < deadline:
+            try:
+                http.get(f"{root_url}/api/tags", timeout=1.0).raise_for_status()
+                return True
+            except httpx.HTTPError:
+                time.sleep(0.25)
+        return False
+    finally:
+        if owns_client:
+            http.close()
+
+
 def pull_ollama_model(
     model_tag: str,
     *,
@@ -314,26 +351,7 @@ def pull_ollama_model(
     owns_client = client is None
     http = client if client is not None else httpx.Client(timeout=httpx.Timeout(30.0, read=120.0), trust_env=False)
     try:
-        # Auto-start local `ollama serve` if installed and loopback port isn't responding yet.
-        try:
-            http.get(f"{root_url}/api/tags", timeout=1.5).raise_for_status()
-        except httpx.HTTPError:
-            ollama_bin = shutil.which("ollama")
-            if ollama_bin and ("127.0.0.1" in root_url or "localhost" in root_url):
-                subprocess.Popen(
-                    [ollama_bin, "serve"],
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    start_new_session=True,
-                )
-                deadline = time.monotonic() + 8.0
-                while time.monotonic() < deadline:
-                    try:
-                        http.get(f"{root_url}/api/tags", timeout=1.0).raise_for_status()
-                        break
-                    except httpx.HTTPError:
-                        time.sleep(0.25)
+        ensure_ollama_running(base_url, client=http)
         start_t = time.monotonic()
         with http.stream("POST", f"{root_url}/api/pull", json={"name": tag, "stream": True}) as resp:
             resp.raise_for_status()
@@ -939,20 +957,21 @@ class LocalServerManager:
         deadline = time.monotonic() + max(timeout_s, 0.1)
         health_url = f"http://127.0.0.1:{port}/health"
         models_url = f"http://127.0.0.1:{port}/v1/models"
-        while time.monotonic() < deadline:
-            if proc.poll() is not None:
-                return False
-            try:
-                resp = httpx.get(health_url, timeout=1.0)
-                if resp.status_code == 200:
-                    return True
-                if resp.status_code == 404:
-                    resp2 = httpx.get(models_url, timeout=1.0)
-                    if resp2.status_code == 200:
+        with httpx.Client(timeout=1.0, trust_env=False) as http:
+            while time.monotonic() < deadline:
+                if proc.poll() is not None:
+                    return False
+                try:
+                    resp = http.get(health_url)
+                    if resp.status_code == 200:
                         return True
-            except httpx.HTTPError:
-                pass
-            time.sleep(0.1)
+                    if resp.status_code == 404:
+                        resp2 = http.get(models_url)
+                        if resp2.status_code == 200:
+                            return True
+                except httpx.HTTPError:
+                    pass
+                time.sleep(0.1)
         return False
 
     def start(
@@ -1001,20 +1020,42 @@ class LocalServerManager:
             bin_dir = str(Path(server_bin).resolve().parent)
             prev_ld = child_env.get("LD_LIBRARY_PATH", "")
             child_env["LD_LIBRARY_PATH"] = f"{bin_dir}:{prev_ld}" if prev_ld else bin_dir
-            proc = subprocess.Popen(
-                cmd,
-                env=child_env,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                start_new_session=True,
-            )
+            import tempfile as _tempfile
+
+            err_file = _tempfile.TemporaryFile(mode="w+b")
+            try:
+                proc = subprocess.Popen(
+                    cmd,
+                    env=child_env,
+                    stdout=subprocess.DEVNULL,
+                    stderr=err_file,
+                    start_new_session=True,
+                )
+            except Exception:
+                err_file.close()
+                raise
             self._proc = proc
             self._model_id = model_id
             self._port = port
 
-        if not self._poll_ready(port, proc, ready_timeout_s):
+        ready = self._poll_ready(port, proc, ready_timeout_s)
+        err_tail = ""
+        if not ready:
+            try:
+                err_file.seek(0)
+                raw = err_file.read()[-4096:].decode("utf-8", errors="replace")
+                lines = [ln.strip() for ln in raw.splitlines() if ln.strip()]
+                err_tail = lines[-1][:180] if lines else ""
+            except OSError:
+                err_tail = ""
+        try:
+            err_file.close()
+        except OSError:
+            pass
+        if not ready:
             self.stop()
-            raise RuntimeError(f"llama-server failed to become ready on 127.0.0.1:{port} for {model_id!r}")
+            detail = f" ({err_tail})" if err_tail else ""
+            raise RuntimeError(f"llama-server failed to become ready on 127.0.0.1:{port} for {model_id!r}{detail}")
 
         return {
             "running": True,
