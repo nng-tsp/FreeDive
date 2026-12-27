@@ -67,18 +67,24 @@ _SAVE_OVERLAY_PATTERNS = (
 
 _SAVE_SCREENSHOT_PATTERNS = (
     re.compile(
-        r"^(?:please\s+)?(?:take\s+(?:a\s+)?screenshot\s+and\s+save(?:\s+(?:it|this))?)"
+        r"^(?:please\s+)?(?:take\s+(?:a\s+)?(?:screen\s*shot|green\s*shot)\s+and\s+save(?:\s+(?:it|this))?)"
+        r"(?:\s+(?:as|called|named)[:,\s]+(.+))?[.!?]*$",
+        re.I,
+    ),
+    re.compile(
+        r"^(?:please\s+)?(?:screen\s*shot|green\s*shot)(?:\s+(?:this|that|it|the\s+screen))?"
+        r"(?:\s+and\s+save(?:\s+(?:it|this))?)?"
         r"(?:\s+(?:as|called|named)[:,\s]+(.+))?[.!?]*$",
         re.I,
     ),
     re.compile(
         r"^(?:please\s+)?save(?:\s+(?:a|the|this|my))?(?:\s+free\s*dive)?\s+"
-        r"(?:screenshot|screen|image)(?:\s+(?:as|called|named)[:,\s]+(.+))?[.!?]*$",
+        r"(?:screen\s*shot|green\s*shot|screen|image)(?:\s+(?:as|called|named)[:,\s]+(.+))?[.!?]*$",
         re.I,
     ),
     re.compile(
         r"^(?:please\s+)?(?:take|capture|grab)(?:\s+(?:a|the|this|my))?(?:\s+free\s*dive)?\s+"
-        r"(?:screenshot|screen)(?:\s+(?:as|called|named)[:,\s]+(.+))?[.!?]*$",
+        r"(?:screen\s*shot|green\s*shot|screen)(?:\s+(?:as|called|named)[:,\s]+(.+))?[.!?]*$",
         re.I,
     ),
     re.compile(r"^(?:please\s+)?save\s+this[.!?]*$", re.I),

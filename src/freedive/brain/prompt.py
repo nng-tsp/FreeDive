@@ -31,8 +31,9 @@ def compact_system_prompt(platform: str | None = None, *, draw: bool = True) -> 
     os_name = PLATFORM_NAMES[plat]
     mod = "cmd" if plat == "darwin" else "ctrl"
     draw_block = (
-        'box X Y W H "label" | circle X Y R "label" | arrow X1 Y1 X2 Y2\n'
-        "To circle, highlight, or point at something on screen, emit the draw command (center X Y and radius R in pixels) then done.\n"
+        'box X Y W H "label" | circle X Y R "label" | ellipse X Y W H "label" | pen X Y DX 0 | arrow X1 Y1 X2 Y2\n'
+        "To circle, underline, highlight, or point at something on screen, emit ONLY 1 draw command for the requested item, then done.\n"
+        "For underline, place pen at Y = bottom_edge + 6 (below the text, never through the middle).\n"
         if draw
         else ""
     )

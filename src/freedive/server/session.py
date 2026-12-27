@@ -410,6 +410,43 @@ def _overlay_cursor_path(line: str) -> list[tuple[int, int]]:
     return []
 
 
+def _with_shortcut_cursor_sync(
+    lines: list[str] | tuple[str, ...],
+    width: int,
+    height: int,
+    mode: str,
+) -> list[str]:
+    """Glide the FreeDive virtual cursor to browser chrome on tab/nav shortcuts (Drive mode only)."""
+    seq = list(lines)
+    if mode != "drive" or width <= 0 or height <= 0:
+        return seq
+    w, h = max(320, int(width)), max(200, int(height))
+    shortcut_targets = {
+        "press control+t": (min(420, int(w * 0.34)), min(42, max(24, int(h * 0.045)))),
+        "press ctrl+t": (min(420, int(w * 0.34)), min(42, max(24, int(h * 0.045)))),
+        "press control+w": (min(340, int(w * 0.28)), min(42, max(24, int(h * 0.045)))),
+        "press ctrl+w": (min(340, int(w * 0.28)), min(42, max(24, int(h * 0.045)))),
+        "press control+shift+t": (min(420, int(w * 0.34)), min(42, max(24, int(h * 0.045)))),
+        "press ctrl+shift+t": (min(420, int(w * 0.34)), min(42, max(24, int(h * 0.045)))),
+        "press control+r": (68, min(82, max(54, int(h * 0.088)))),
+        "press ctrl+r": (68, min(82, max(54, int(h * 0.088)))),
+        "press control+l": (w // 2, min(82, max(54, int(h * 0.088)))),
+        "press ctrl+l": (w // 2, min(82, max(54, int(h * 0.088)))),
+        "press alt+left": (24, min(82, max(54, int(h * 0.088)))),
+        "press alt+right": (46, min(82, max(54, int(h * 0.088)))),
+    }
+    out: list[str] = []
+    for line in seq:
+        key = " ".join(line.strip().lower().split())
+        pt = shortcut_targets.get(key)
+        if pt is not None:
+            mv = f"move {pt[0]} {pt[1]}"
+            if not out or out[-1].strip() != mv:
+                out.append(mv)
+        out.append(line)
+    return out
+
+
 def with_overlay_cursor_sync(lines: list[str] | tuple[str, ...], mode: str) -> list[str]:
     """Augment overlay draw lines with smooth cursor ``move`` lines in Drive mode only.
 
@@ -2010,6 +2047,7 @@ class Session:
                         pos = line[len('open "freedive-hud-') : -1]
                         if pos in HUD_POSITIONS:
                             _persist_hud_position(pos)
+                lines = _with_shortcut_cursor_sync(lines, frame.width, frame.height, self.mode)
                 lines = with_overlay_cursor_sync(lines, self.mode)
                 await b.raw(lines, synthetic_frame=synthetic_frame)
                 failed = [m for m in b.timings if m.extra.get("error") or m.extra.get("verdict") == "deny"]

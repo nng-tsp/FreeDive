@@ -328,7 +328,7 @@ def stop_speaking() -> None:
 
 def speak_async(text: str, *, voice: str | None = None, speed: float | None = None) -> bool:
     """Speak ``text`` asynchronously over PipeWire if Kokoro is enabled and installed."""
-    global _PLAY_GEN
+    global _PLAY_GEN, _PLAY_PROC
     cleaned = clean_for_speech(text)
     if not is_enabled() or not (tts_ready() or models_present()) or not cleaned:
         return False

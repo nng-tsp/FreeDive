@@ -43,7 +43,7 @@ _MAX_MARKS = 36
 
 # Triggers SoM on cloud models too when the user targets visual/non-text items.
 _VISUAL_TASK_RE = re.compile(
-    r"\b(circle|box|highlight|arrow|outline|mark|point|logo|icon|emblem|badge|avatar|symbol|button)\b",
+    r"\b(circle|box|highlight|underline|arrow|outline|mark|point|logo|icon|emblem|badge|avatar|symbol|button)\b",
     re.I,
 )
 
@@ -54,7 +54,7 @@ _LOCAL_OR_COMPACT_RE = re.compile(
 )
 
 _MARK_LINE_RE = re.compile(
-    r"^(?P<prefix>(?:ink\s+)?)(?P<verb>circle|box|highlight|ellipse|click|double|move|arrow|point|label)\s+#(?P<id>\d+)(?P<tail>(?:\s+.*)?)$",
+    r"^(?P<prefix>(?:ink\s+)?)(?P<verb>circle|box|highlight|ellipse|underline|click|double|move|arrow|point|label)\s+#(?P<id>\d+)(?P<tail>(?:\s+.*)?)$",
     re.I,
 )
 _STEP_MARK_RE = re.compile(
@@ -283,8 +283,19 @@ def resolve_mark_line(line: str, marks: dict[int, VisualMark], width: int, heigh
     tail = m.group("tail") or ""
 
     if verb == "circle":
+        if mark.w > int(mark.h * 1.45):
+            ex = max(0, mark.x - 10)
+            ey = max(0, mark.y - 8)
+            ew = min(width - ex, mark.w + 20)
+            eh = min(height - ey, mark.h + 16)
+            return f"{prefix}ellipse {ex} {ey} {ew} {eh}{tail}"
         r = min(mark.radius, max(12, min(width, height) // 3))
         return f"{prefix}circle {mark.cx} {mark.cy} {r}{tail}"
+    if verb == "underline":
+        ux = max(0, mark.x - 4)
+        uy = min(height - 4, mark.y + mark.h + 6)
+        dx = max(8, min(width - ux, mark.w + 8))
+        return f"{prefix}pen {ux} {uy} {dx} 0"
     if verb in ("box", "highlight", "ellipse"):
         return f"{prefix}{verb} {mark.x} {mark.y} {mark.w} {mark.h}{tail}"
     if verb in ("click", "double", "move", "point", "label"):
@@ -305,5 +316,6 @@ def prompt_hint(marks: dict[int, VisualMark]) -> str:
         return ""
     return (
         f"Visual tags #1..#{len(marks)} are drawn on the screenshot over icons, logos, and buttons. "
-        'You can target any tag directly: circle #N "label", box #N "label", click #N, double #N, arrow #N "label", or use pixel X Y.'
+        'Target any tag directly: circle #N "label", underline #N, box #N "label", click #N, double #N, arrow #N "label". '
+        "Emit ONLY 1-2 commands for the exact requested item, then done. Never draw extra unrelated shapes."
     )

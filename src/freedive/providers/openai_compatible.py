@@ -3,6 +3,8 @@ server that speaks /v1/chat/completions. OpenRouter subclasses this."""
 
 from __future__ import annotations
 
+from io import BytesIO
+import base64
 from typing import AsyncIterator, Sequence
 from urllib.parse import urlsplit
 
@@ -20,13 +22,46 @@ OLLAMA_PORT = 11434
 OLLAMA_THINK_OFF = {"reasoning_effort": "none", "think": False}
 
 
-def build_payload(model: str, messages: list[Message], images: Sequence[Frame], max_tokens: int) -> dict:
+LOCAL_VLM_MAX_DIM = 896  # Native Gemma 3 / SigLIP vision size — 3-4x faster CPU prefill.
+
+
+def _image_data_url(frame: Frame, *, local_fast: bool) -> str:
+    if not local_fast or not frame.jpeg or max(frame.width, frame.height) <= LOCAL_VLM_MAX_DIM:
+        return frame.data_url()
+    try:
+        from PIL import Image
+
+        with Image.open(BytesIO(frame.jpeg)) as img:
+            rgb = img.convert("RGB")
+            w, h = rgb.size
+            if max(w, h) <= LOCAL_VLM_MAX_DIM:
+                return frame.data_url()
+            scale = LOCAL_VLM_MAX_DIM / float(max(w, h))
+            resized = rgb.resize((max(1, int(round(w * scale))), max(1, int(round(h * scale)))), Image.Resampling.BILINEAR)
+            buf = BytesIO()
+            resized.save(buf, format="JPEG", quality=76, optimize=True)
+            b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+            return f"data:image/jpeg;base64,{b64}"
+    except Exception:
+        return frame.data_url()
+
+
+def build_payload(
+    model: str,
+    messages: list[Message],
+    images: Sequence[Frame],
+    max_tokens: int,
+    *,
+    local_fast: bool = False,
+) -> dict:
     out: list[dict] = [{"role": m.role, "content": m.content} for m in messages]
     if images:
         if not out or out[-1]["role"] != "user":
             out.append({"role": "user", "content": ""})
         text = out[-1]["content"]
-        parts: list[dict] = [{"type": "image_url", "image_url": {"url": f.data_url()}} for f in images]
+        parts: list[dict] = [
+            {"type": "image_url", "image_url": {"url": _image_data_url(f, local_fast=local_fast)}} for f in images
+        ]
         if text:
             parts.append({"type": "text", "text": text})
         out[-1]["content"] = parts
@@ -34,8 +69,8 @@ def build_payload(model: str, messages: list[Message], images: Sequence[Frame], 
         "model": model,
         "messages": out,
         "stream": True,
-        "max_tokens": max_tokens,
-        "temperature": 0.2,
+        "max_tokens": min(max_tokens, 256) if local_fast else max_tokens,
+        "temperature": 0.1 if local_fast else 0.2,
         "stream_options": {"include_usage": True},
     }
 
@@ -75,8 +110,14 @@ class OpenAICompatibleProvider:
             h["authorization"] = f"Bearer {self._key}"
         return h
 
+    def _is_local_endpoint(self) -> bool:
+        if self.vendor in ("embedded_local", "ollama", "lmstudio", "vllm"):
+            return True
+        host = urlsplit(self.base_url).hostname or ""
+        return _is_loopback(host)
+
     def payload(self, messages: list[Message], images: Sequence[Frame], max_tokens: int) -> dict:
-        p = build_payload(self.model, messages, images, max_tokens)
+        p = build_payload(self.model, messages, images, max_tokens, local_fast=self._is_local_endpoint())
         if self.think_off:
             p.update(OLLAMA_THINK_OFF)
         elif self.reasoning_effort:

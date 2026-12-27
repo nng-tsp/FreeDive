@@ -1047,7 +1047,7 @@ class LocalServerManager:
         port: int = 8088,
         cache_dir: Path | None = None,
         binary: str | None = None,
-        ctx_size: int = 4096,
+        ctx_size: int = 2048,
         ready_timeout_s: float = 120.0,
     ) -> dict[str, Any]:
         """Spawn ``llama-server`` strictly bound to ``127.0.0.1`` and wait until ready."""
@@ -1067,6 +1067,10 @@ class LocalServerManager:
 
         with self._lock:
             self._stop_locked()
+            logical_cpus = max(2, os.cpu_count() or 4)
+            # Physical cores for token generation avoids hyperthread contention on AVX2 CPUs;
+            # full logical threads speed up vision + prompt batch prefill.
+            gen_threads = max(2, logical_cpus // 2) if logical_cpus >= 4 else logical_cpus
             cmd = [
                 server_bin,
                 "--host",
@@ -1077,6 +1081,18 @@ class LocalServerManager:
                 str(model_path),
                 "--mmproj",
                 str(mmproj_path),
+                "--threads",
+                str(gen_threads),
+                "--threads-batch",
+                str(logical_cpus),
+                "--batch-size",
+                "512",
+                "--ubatch-size",
+                "256",
+                "--parallel",
+                "1",
+                "--flash-attn",
+                "auto",
                 "--cache-reuse",
                 "256",
                 "--ctx-size",
