@@ -1469,6 +1469,35 @@ def main():
     if action == "diagnostics":
         emit(diagnostics=build_diagnostics(), status="Diagnostics ready")
         return
+    if action == "report_pick_screenshot":
+        from . import reporter
+        try:
+            picked = reporter.pick_screenshot_file()
+            emit(report_screenshot=picked, status="Screenshot attached" if picked else "Selection canceled")
+        except reporter.ReportError as exc:
+            emit(error=str(exc))
+        return
+    if action == "report_submit":
+        from . import reporter
+        try:
+            include_diag = bool(req.get("report_include_diag", True))
+            diag_text = build_diagnostics()["text"] if include_diag else ""
+            extra_log = str(req.get("report_logs") or "").strip()
+            if include_diag and extra_log:
+                diag_text = diag_text + "\n\n=== Recent Session Log ===\n" + extra_log
+            res = reporter.submit_report(
+                title=str(req.get("report_title") or ""),
+                description=str(req.get("report_description") or ""),
+                include_diagnostics=include_diag,
+                diagnostics_text=diag_text,
+                screenshot_path=str(req.get("report_screenshot") or ""),
+                provider=str(req.get("provider") or ""),
+                model=str(req.get("model") or ""),
+            )
+            emit(report_result=res, status=res.get("message") or "Report submitted")
+        except reporter.ReportError as exc:
+            emit(report_result={"sent": False, "message": str(exc)}, error=str(exc))
+        return
     if action == "update_check":
         from . import updater
         try:

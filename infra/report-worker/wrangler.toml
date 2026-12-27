@@ -1,0 +1,7 @@
+name = "freedive-reports"
+main = "worker.js"
+compatibility_date = "2026-01-01"
+
+[[kv_namespaces]]
+binding = "REPORTS_KV"
+id = "aad44d9b942644198fa4fb5d2e485f4b"

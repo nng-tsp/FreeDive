@@ -602,6 +602,29 @@ struct UpdateState {
     progress_label: String,
 }
 
+#[derive(Clone, Debug)]
+struct ReportState {
+    title: String,
+    description: String,
+    screenshot_path: String,
+    include_diag: bool,
+    sending: bool,
+    status_msg: String,
+}
+
+impl Default for ReportState {
+    fn default() -> Self {
+        Self {
+            title: String::new(),
+            description: String::new(),
+            screenshot_path: String::new(),
+            include_diag: true,
+            sending: false,
+            status_msg: String::new(),
+        }
+    }
+}
+
 struct Dashboard {
     ctx: egui::Context,
     page: Tab,
@@ -671,6 +694,7 @@ struct Dashboard {
     mod_ui_tars: bool,
     diagnostics_text: String,
     updater: UpdateState,
+    report: ReportState,
     local_hw: LocalHardwareInfo,
     local_models: Vec<LocalModelEntry>,
     local_download: LocalDownloadState,
@@ -843,6 +867,7 @@ impl Dashboard {
                 message: "Running FreeDive v5.15.5".into(),
                 ..Default::default()
             },
+            report: ReportState::default(),
             local_hw: LocalHardwareInfo::default(),
             local_models: vec![],
             local_download: LocalDownloadState::default(),
@@ -1684,6 +1709,22 @@ impl Dashboard {
                     && !hint.is_empty()
                 {
                     self.hex_install_hint = hint.into();
+                }
+            }
+            if let Some(sp) = ev.get("report_screenshot").and_then(Value::as_str)
+                && !sp.is_empty()
+            {
+                self.report.screenshot_path = sp.into();
+            }
+            if let Some(rr) = ev.get("report_result").and_then(Value::as_object) {
+                self.report.sending = false;
+                if let Some(msg) = rr.get("message").and_then(Value::as_str) {
+                    self.report.status_msg = msg.into();
+                }
+                if rr.get("sent").and_then(Value::as_bool).unwrap_or(false) {
+                    self.report.title.clear();
+                    self.report.description.clear();
+                    self.report.screenshot_path.clear();
                 }
             }
             if let Some(up) = ev.get("update_progress").and_then(Value::as_object) {
@@ -3998,6 +4039,37 @@ impl Dashboard {
         self.textures.icons.id(&self.lunar.icon_pack, kind)
     }
 
+    fn submit_issue_report(&mut self) {
+        if self.report.description.trim().is_empty() {
+            self.report.status_msg = "Please describe what went wrong first.".into();
+            return;
+        }
+        let start = self.logs.len().saturating_sub(60);
+        let mut recent_logs = String::new();
+        for line in self.logs.iter().skip(start) {
+            recent_logs.push_str(line);
+            recent_logs.push('\n');
+        }
+        let req = json!({
+            "action": "report_submit",
+            "provider": self.provider,
+            "model": self.model.trim(),
+            "report_title": self.report.title.trim(),
+            "report_description": self.report.description.trim(),
+            "report_screenshot": self.report.screenshot_path.trim(),
+            "report_include_diag": self.report.include_diag,
+            "report_logs": recent_logs,
+        });
+        self.report.sending = true;
+        self.report.status_msg = "Sending report…".into();
+        if let Ok(child) = helper(&req, self.tx.clone(), self.ctx.clone()) {
+            self.workers.push(child);
+        } else {
+            self.report.sending = false;
+            self.report.status_msg = "Could not start report helper.".into();
+        }
+    }
+
     fn restart_self(&mut self) {
         if let Some(mut s) = self.session.take() {
             let _ = s.child.kill();
@@ -4235,6 +4307,58 @@ impl Dashboard {
                     && ui.add(primary("Restart FreeDive")).clicked()
                 {
                     self.restart_self();
+                }
+            });
+        });
+
+        card(ui, |ui| {
+            section_header(
+                ui,
+                "REPORT AN ISSUE",
+                "Send feedback directly to the maintainer",
+                "No account needed — describe the bug, optionally attach a screenshot, and send it straight to the maintainer's inbox.",
+            );
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Summary").size(12.0).color(lunar::color(MUTED)));
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.report.title)
+                        .hint_text("Short title (optional)")
+                        .desired_width(320.0),
+                );
+            });
+            ui.add_space(4.0);
+            ui.add(
+                egui::TextEdit::multiline(&mut self.report.description)
+                    .hint_text("What happened? What did you say or click?")
+                    .desired_rows(3)
+                    .desired_width(f32::INFINITY),
+            );
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.report.screenshot_path)
+                        .hint_text("Optional screenshot path (.png / .jpg)")
+                        .desired_width(280.0),
+                );
+                if ui.add_enabled(idle && !self.report.sending, secondary_btn("Attach screenshot…")).clicked() {
+                    self.request("report_pick_screenshot");
+                }
+                if !self.report.screenshot_path.is_empty() && ui.add(secondary_btn("Clear")).clicked() {
+                    self.report.screenshot_path.clear();
+                }
+            });
+            ui.checkbox(&mut self.report.include_diag, "Attach redacted system diagnostics & recent logs");
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .add_enabled(idle && !self.report.sending, primary("Send report"))
+                    .clicked()
+                {
+                    self.submit_issue_report();
+                }
+                if !self.report.status_msg.is_empty() {
+                    ui.label(RichText::new(&self.report.status_msg).size(12.0).color(lunar::color(SKY_SOFT)));
                 }
             });
         });

@@ -752,6 +752,14 @@ impl Dashboard {
                             {
                                 self.request("diagnostics");
                             }
+                            if ui
+                                .add(egui::Button::new(RichText::new("Report issue").size(12.0).color(ink())))
+                                .clicked()
+                            {
+                                self.lunar.settings_section = 2;
+                                self.lunar.settings_system_open = true;
+                                self.select_tab(Tab::Settings);
+                            }
                         });
                     } else {
                         ui.add_enabled(false, button("Launch voice"));
@@ -2296,6 +2304,64 @@ impl Dashboard {
                         }
                         if !self.diagnostics_text.is_empty() {
                             ui.label(RichText::new("Health report ready").size(11.5).color(accent()));
+                        }
+                    });
+                    ui.add_space(12.0);
+                    eyebrow(ui, "REPORT AN ISSUE");
+                    ui.label(
+                        RichText::new("Send a bug report directly to the maintainer — no account needed.")
+                            .size(11.5)
+                            .color(dim()),
+                    );
+                    ui.add_space(4.0);
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.report.title)
+                            .hint_text("Short summary (optional)")
+                            .desired_width(f32::INFINITY),
+                    );
+                    ui.add_space(4.0);
+                    ui.add(
+                        egui::TextEdit::multiline(&mut self.report.description)
+                            .hint_text("What happened? What did you say or click?")
+                            .desired_rows(3)
+                            .desired_width(f32::INFINITY),
+                    );
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.report.screenshot_path)
+                                .hint_text("Optional screenshot (.png / .jpg)")
+                                .desired_width(240.0),
+                        );
+                        if ui
+                            .add_enabled(
+                                idle && !self.report.sending,
+                                egui::Button::new(RichText::new("Attach image…").size(11.5)),
+                            )
+                            .clicked()
+                        {
+                            self.request("report_pick_screenshot");
+                        }
+                        if !self.report.screenshot_path.is_empty()
+                            && ui.add(egui::Button::new(RichText::new("Clear").size(11.5))).clicked()
+                        {
+                            self.report.screenshot_path.clear();
+                        }
+                    });
+                    ui.checkbox(&mut self.report.include_diag, "Attach redacted diagnostics & recent logs");
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        if ui
+                            .add_enabled(
+                                idle && !self.report.sending,
+                                egui::Button::new(RichText::new("Send report").size(11.5).color(accent())),
+                            )
+                            .clicked()
+                        {
+                            self.submit_issue_report();
+                        }
+                        if !self.report.status_msg.is_empty() {
+                            ui.label(RichText::new(&self.report.status_msg).size(11.5).color(accent()));
                         }
                     });
                 });
