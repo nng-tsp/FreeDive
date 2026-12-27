@@ -120,7 +120,7 @@ if [ "$found_sherpa_license" -eq 0 ]; then
   echo "warning: sherpa-onnx LICENSE file not found in site-packages" >&2
 fi
 
-"$APPDIR/python/bin/python3" -I -B -c 'import freedive.desktop, freedive.icon_packs, freedive.privacy_shield, freedive.files_local, freedive.web_local, freedive.macros_local, freedive.pomodoro_local, freedive.sysinfo_local, freedive.quicknotes_local, freedive.som_local, sherpa_onnx, rapidocr_onnxruntime, kokoro_onnx'
+"$APPDIR/python/bin/python3" -I -B -c 'import freedive.desktop, freedive.icon_packs, freedive.privacy_shield, freedive.files_local, freedive.web_local, freedive.macros_local, freedive.pomodoro_local, freedive.sysinfo_local, freedive.quicknotes_local, freedive.som_local, freedive.updater, sherpa_onnx, rapidocr_onnxruntime, kokoro_onnx'
 echo "5/6 no build machine paths in what we ship"
 SITE=$(echo "$APPDIR"/python/lib/python3*/site-packages)
 OURS=("$APPDIR/usr" "$APPDIR/AppRun" "$APPDIR/freedive.desktop" "$SITE/freedive" "$SITE"/freedive-*.dist-info)

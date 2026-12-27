@@ -573,7 +573,7 @@ impl Dashboard {
                     };
                     ui.add(egui::Label::new(RichText::new(active_summary).size(11.0).color(dim())).truncate());
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(RichText::new("v5.10.5").size(10.0).color(dim()));
+                        ui.label(RichText::new("v5.15.5").size(10.0).color(dim()));
                         if self.session.is_some() {
                             if ui
                                 .add_enabled(!self.stopping, egui::Button::new("Stop session"))
@@ -1904,7 +1904,8 @@ impl Dashboard {
         if let Some(choice) = task_choices(ui, "lunar_settings-tasks", Some(self.lunar.settings_section), &[
             ("Quick profiles", "Choose a preset or customize individual modules."),
             ("Live mode", "Configure continuous voice and screen interaction."),
-            ("Comfort & system", "Adjust motion, layout and view diagnostics.")
+            ("Comfort & system", "Adjust motion, layout and view diagnostics."),
+            ("Updates", "Terminal Velocity fast patches and full releases.")
         ]) {
             self.lunar.settings_section = choice;
             self.lunar.settings_live_open = choice == 1;
@@ -1912,7 +1913,7 @@ impl Dashboard {
         }
         ui.add_space(10.0);
         let columns = 1;
-        let cards = [self.lunar.settings_section.min(2)];
+        let cards = [self.lunar.settings_section.min(3)];
         for row in cards.chunks(columns) {
             ui.columns(columns, |cols| {
                 for (col, &idx) in cols.iter_mut().zip(row) {
@@ -2052,7 +2053,7 @@ impl Dashboard {
                                     );
                                 });
                         }
-                        _ => {
+                        2 => {
                             let open = self.lunar.settings_system_open;
                             panel()
                                 .corner_radius(10)
@@ -2092,6 +2093,163 @@ impl Dashboard {
                                             "CARD LAYOUT"
                                         },
                                         true,
+                                    );
+                                });
+                        }
+                        _ => {
+                            panel()
+                                .corner_radius(10)
+                                .inner_margin(16)
+                                .stroke(egui::Stroke::new(1.0_f32, line()))
+                                .show(ui, |ui| {
+                                    ui.set_min_width(ui.available_width());
+                                    ui.spacing_mut().item_spacing.y = 6.0;
+                                    tile_heading(
+                                        ui,
+                                        11,
+                                        "Updates · Terminal Velocity",
+                                        "Fast Python patches (~500 KB) and full AppImage / Arch releases.",
+                                        self.updater.tv_available || self.updater.release_available,
+                                        true,
+                                    );
+                                    let ver_line = if self.updater.tv_active && !self.updater.active_patch.is_empty() {
+                                        format!(
+                                            "v{} · {} ({})",
+                                            self.updater.current_version,
+                                            self.updater.active_patch,
+                                            self.updater.install_label
+                                        )
+                                    } else {
+                                        format!("v{} · {}", self.updater.current_version, self.updater.install_label)
+                                    };
+                                    ui.label(RichText::new(ver_line).size(12.0).color(dim()));
+                                    if !self.updater.message.is_empty() {
+                                        ui.label(RichText::new(&self.updater.message).size(12.0).color(ink()));
+                                    }
+                                    if self.updater.busy {
+                                        let frac = (self.updater.progress_pct / 100.0).clamp(0.0, 1.0);
+                                        ui.add(
+                                            egui::ProgressBar::new(frac).text(if self.updater.progress_label.is_empty() {
+                                                format!("{:.0}%", self.updater.progress_pct)
+                                            } else {
+                                                format!("{} ({:.0}%)", self.updater.progress_label, self.updater.progress_pct)
+                                            }),
+                                        );
+                                    }
+                                    if self.updater.tv_available && !self.updater.tv_notes.is_empty() {
+                                        ui.label(RichText::new(&self.updater.tv_notes).size(11.5).color(dim()));
+                                    }
+                                    if self.updater.release_available && !self.updater.release_notes.is_empty() {
+                                        ui.label(RichText::new(&self.updater.release_notes).size(11.5).color(dim()));
+                                    }
+                                    ui.add_space(4.0);
+                                    let can_act = idle && !self.updater.busy;
+                                    ui.horizontal_wrapped(|ui| {
+                                        if ui
+                                            .add_enabled(
+                                                can_act,
+                                                egui::Button::new(
+                                                    RichText::new("Check for updates").size(11.5).color(accent()),
+                                                ),
+                                            )
+                                            .clicked()
+                                        {
+                                            self.updater.busy = true;
+                                            self.updater.progress_label = "Checking GitHub Releases…".into();
+                                            self.request("update_check");
+                                        }
+                                        if self.updater.tv_available {
+                                            let kb = (self.updater.tv_size / 1024).max(1);
+                                            let lbl = format!("Install {} ({kb} KB)", self.updater.tv_patch_id);
+                                            if ui
+                                                .add_enabled(
+                                                    can_act,
+                                                    egui::Button::new(RichText::new(lbl).size(11.5).color(accent())),
+                                                )
+                                                .clicked()
+                                            {
+                                                self.updater.busy = true;
+                                                self.updater.progress_pct = 0.0;
+                                                self.updater.progress_label =
+                                                    format!("Downloading {}…", self.updater.tv_patch_id);
+                                                self.request("update_apply_tv");
+                                            }
+                                        }
+                                        if self.updater.release_available {
+                                            if self.updater.can_self_update_appimage {
+                                                let mb = (self.updater.appimage_size as f64 / (1024.0 * 1024.0)).max(1.0);
+                                                let lbl = format!("Update to v{} ({mb:.0} MB)", self.updater.latest_version);
+                                                if ui
+                                                    .add_enabled(
+                                                        can_act,
+                                                        egui::Button::new(RichText::new(lbl).size(11.5).color(accent())),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    self.updater.busy = true;
+                                                    self.updater.progress_pct = 0.0;
+                                                    self.updater.progress_label =
+                                                        format!("Downloading v{}…", self.updater.latest_version);
+                                                    self.request("update_apply_appimage");
+                                                }
+                                            } else if self.updater.install_mode == "aur"
+                                                && !self.updater.aur_command.is_empty()
+                                            {
+                                                let lbl = format!("Copy: {}", self.updater.aur_command);
+                                                if ui
+                                                    .add(egui::Button::new(RichText::new(lbl).size(11.5)))
+                                                    .clicked()
+                                                {
+                                                    self.ctx.copy_text(self.updater.aur_command.clone());
+                                                    self.status = format!(
+                                                        "Copied `{}` to clipboard",
+                                                        self.updater.aur_command
+                                                    );
+                                                }
+                                            } else {
+                                                let url = if self.updater.release_url.is_empty() {
+                                                    self.updater.releases_url.clone()
+                                                } else {
+                                                    self.updater.release_url.clone()
+                                                };
+                                                if ui
+                                                    .add(egui::Button::new(RichText::new("Open release").size(11.5)))
+                                                    .clicked()
+                                                {
+                                                    ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+                                                }
+                                            }
+                                        }
+                                        if self.updater.tv_active
+                                            && ui
+                                                .add_enabled(
+                                                    can_act,
+                                                    egui::Button::new(RichText::new("Rollback patch").size(11.5)),
+                                                )
+                                                .clicked()
+                                        {
+                                            self.request("update_rollback_tv");
+                                        }
+                                        if self.updater.restart_required
+                                            && ui
+                                                .add(egui::Button::new(
+                                                    RichText::new("Restart FreeDive").size(11.5).color(accent()),
+                                                ))
+                                                .clicked()
+                                        {
+                                            self.restart_self();
+                                        }
+                                    });
+                                    status_bar(
+                                        ui,
+                                        if self.updater.release_available {
+                                            "NEW RELEASE AVAILABLE"
+                                        } else if self.updater.tv_available {
+                                            "TERMINAL VELOCITY READY"
+                                        } else {
+                                            "CHANNEL: TERMINAL VELOCITY"
+                                        },
+                                        self.updater.tv_available || self.updater.release_available || self.updater.tv_active,
                                     );
                                 });
                         }
@@ -3438,7 +3596,7 @@ mod tests {
         for width in [620.0, 1100.0, 1650.0] {
             for t in themes::THEMES {
                 app.lunar.colour_theme = t.id.into();
-                for (page, sections) in [(Tab::Voice, 4), (Tab::Settings, 3), (Tab::Lunar, 1)] {
+                for (page, sections) in [(Tab::Voice, 4), (Tab::Settings, 4), (Tab::Lunar, 1)] {
                     app.page = page;
                     app.appearance_subtab = 1;
                     app.packs_subtab = 2;

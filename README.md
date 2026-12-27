@@ -15,11 +15,22 @@ See [`docs/USAGE.md`](docs/USAGE.md) for daily voice tips, the full command chea
 - **Set-of-Mark (SoM) visual grounding & instant local commands** — Automatically detects logos, icons, and buttons on CPU (~20–185 ms) and tags them internally (`#1`, `#2`, …) so even compact local models like **Gemma 3 4B** and **SmolVLM2 2.2B** can circle logos and click icon-only buttons accurately with zero extra model RAM. Common workspace, window, browser, Wikipedia/web search, local file/content search (`fd`/`ripgrep`), voice macros, Focus Pomodoro coach, Linux system health/lock commands, voice to-do list, scroll, media, brightness, math, clipboard, and memory commands run with zero LLM calls, backed by **RapidOCR + AT-SPI** local widget grounding.
 - **Privacy Shield & Clean Web Reader** — Automatically pauses cloud screenshot uploads whenever a password manager (KeePassXC, Bitwarden, 1Password, keyring) or private/incognito window is focused, redacts secrets from logs/errors/clipboard, and extracts clean readable text from public URLs (with strict SSRF IP blocking) to save vision tokens.
 - **Drive mode & synced overlay cursor** — Operates your desktop using Niri IPC, Wayland virtual keyboard/pointer input, and your chosen vision-capable planner. In Drive mode, the cyan virtual cursor (`freedive-cursor`) glides smoothly with overlays, yields to real pointer activity on compositors with idle notifications, and live overlays can be composited directly into screenshots.
-- **Built-in Local Engine (`llama-server`)** — Optional zero-idle-overhead offline GGUF + `mmproj` vision model manager with automatic PC hardware detection and compatibility badges (`SmolVLM-500M`, `Gemma 3 4B/12B`, `Qwen2.5-VL-7B`, `UI-TARS-7B`, `Gemma 4 26B A4B`).
+- **Built-in Local Engine (`llama-server`)** — Optional zero-idle-overhead offline GGUF + `mmproj` vision model manager with automatic PC hardware detection and compatibility badges (`SmolVLM-500M`, `SmolVLM2 2.2B`, `Qwen2.5-VL 3B/7B`, `Gemma 3 4B/12B`, **Gemma 3 QAT 4B/12B/27B**, `UI-TARS-7B`, `Gemma 4 26B A4B`).
+- **Hybrid In-App Updater (`Terminal Velocity`)** — Dedicated **Updates** section in both Lunar UI and Classic UI Settings supporting ~500 KB **Terminal Velocity** Python patches (SHA-256 verified with automatic crash-guard rollback) alongside 1-click full AppImage updates and copyable Arch `pacman -U` upgrades.
 - **Optional Skydive-style Live Stream Mode** — Off by default in Settings; streams voice and screen frames over official realtime WebSocket APIs with automatic fallback to standard turn-based execution on other providers.
 - **Clickable top HUD bar & two-tier memory** — Persistent non-focusable overlay (`freedive-hud`) with a compact action menu (**Stop**, **PTT** / **Finish**, **Save shot**, **Quit**), ephemeral per-instance session cache, persistent **Saved** tab, **MarkItDown** local document conversion, **SQLite FTS5** hybrid search, and secret-redacted Wayland clipboard indexing.
 
 ## Quick Start
+
+### Arch Linux / CachyOS / EndeavourOS (1-line install)
+
+Install the prebuilt native Arch package directly from [**GitHub Releases**](https://github.com/nng-tsp/FreeDive/releases/latest) (adds `/usr/bin/freedive`, desktop entry, and icon):
+
+```sh
+sudo pacman -U https://github.com/nng-tsp/FreeDive/releases/download/v5.15.5/freedive-bin-5.15.5-1-x86_64.pkg.tar.zst
+```
+
+*(A ready-to-use `PKGBUILD` and `.SRCINFO` are also included in [`packaging/aur/`](packaging/aur/).)*
 
 ### AppImage
 

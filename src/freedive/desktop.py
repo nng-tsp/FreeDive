@@ -1362,7 +1362,7 @@ def build_diagnostics() -> dict:
     cached_engines = {e: sherpa_local.engine_cached(e) for e in sherpa_local.ENGINE_SPECS}
     primary, secondary = sherpa_local.resolve_auto_engines()
     payload = {
-        "app": "FreeDive v5.10.5 · noob da",
+        "app": "FreeDive v5.15.5 · noob da",
         "os": f"{platform.system()} {platform.release()} ({platform.machine()})",
         "python": platform.python_version(),
         "ram_gib": round(sherpa_local._system_ram_gib(), 2),
@@ -1469,6 +1469,48 @@ def main():
     if action == "diagnostics":
         emit(diagnostics=build_diagnostics(), status="Diagnostics ready")
         return
+    if action == "update_check":
+        from . import updater
+        try:
+            info = updater.check_for_updates()
+            emit(update_status=info, status=info.get("message") or "Update check complete")
+        except updater.UpdaterError as exc:
+            st = updater.local_status()
+            st["status"] = "error"
+            st["message"] = str(exc)
+            emit(update_status=st, error=str(exc))
+        return
+    if action == "update_apply_tv":
+        from . import updater
+        try:
+            info = updater.apply_terminal_velocity_patch(
+                on_progress=lambda p: emit(update_progress=p)
+            )
+            emit(update_status=info, status=info.get("message") or "Terminal Velocity update installed")
+        except updater.UpdaterError as exc:
+            st = updater.local_status()
+            st["status"] = "error"
+            st["message"] = str(exc)
+            emit(update_status=st, error=str(exc))
+        return
+    if action == "update_apply_appimage":
+        from . import updater
+        try:
+            info = updater.apply_appimage_update(
+                on_progress=lambda p: emit(update_progress=p)
+            )
+            emit(update_status=info, status=info.get("message") or "AppImage updated")
+        except updater.UpdaterError as exc:
+            st = updater.local_status()
+            st["status"] = "error"
+            st["message"] = str(exc)
+            emit(update_status=st, error=str(exc))
+        return
+    if action == "update_rollback_tv":
+        from . import updater
+        info = updater.clear_terminal_velocity_patch()
+        emit(update_status=info, status=info.get("message") or "Terminal Velocity patch removed")
+        return
     vendor = str(req.get("provider") or "").strip()
     if vendor in LOCAL and action not in ("init", "remove", "mic"):
         try:
@@ -1478,6 +1520,8 @@ def main():
         if "?" in req["url"] or "#" in req["url"]:
             raise UserError("Unexpected query string")
     if action == "init":
+        from . import mark_terminal_velocity_healthy, updater
+        mark_terminal_velocity_healthy()
         cfg = load_config()
         saved = load_desktop_prefs()
         name, _, model = cfg.provider.partition(":")
@@ -1494,6 +1538,7 @@ def main():
              hex_status=hex_local.status(probe_api=True),
              smart_turn_status=turn_local.status(),
              aec_status=aec_local.status(),
+             update_status=updater.local_status(),
              codex_status=codex_state,
              provider_statuses=all_provider_statuses(cfg),
              devices=list(devices()))

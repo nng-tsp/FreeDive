@@ -1,0 +1,64 @@
+# Maintainer: Thadakala Sathvik Patel <2bgz.nng@gmail.com>
+
+pkgname=freedive-bin
+pkgver=5.15.5
+pkgrel=1
+pkgdesc="Voice-controlled Linux Wayland/X11 desktop assistant with local STT, OCR, TTS, and 34 AI providers"
+arch=('x86_64')
+url="https://github.com/nng-tsp/FreeDive"
+license=('AGPL-3.0-only' 'MIT')
+depends=('libpipewire' 'hicolor-icon-theme' 'glibc')
+optdepends=(
+  'ollama: run local vision models via Ollama'
+  'wl-clipboard: Wayland clipboard intelligence and history indexing'
+  'grim: Wayland region screenshot capture'
+  'slurp: Wayland interactive region selector'
+)
+provides=('freedive')
+conflicts=('freedive')
+options=('!strip' '!debug')
+
+source_x86_64=(
+  "FreeDive-${pkgver}-x86_64.AppImage::https://github.com/nng-tsp/FreeDive/releases/download/v${pkgver}/FreeDive-x86_64.AppImage"
+  "LICENSE-${pkgver}::https://raw.githubusercontent.com/nng-tsp/FreeDive/v${pkgver}/LICENSE"
+  "LICENSE-UPSTREAM-${pkgver}::https://raw.githubusercontent.com/nng-tsp/FreeDive/v${pkgver}/LICENSE-UPSTREAM"
+)
+noextract=("FreeDive-${pkgver}-x86_64.AppImage")
+sha256sums_x86_64=(
+  '54d8b48a73b6937df7cde80854c82068f5a93236676efe72ce09d5596f30be85'
+  'd8a6cc31abc16b6748c7a21f21611f5a1ec33f67d22ca23d7da1c19b95496bee'
+  '88609e5af51d7179633b2f967375596b4d99dc9f3c58d713d3be57b23ba9d9ad'
+)
+
+prepare() {
+  cd "${srcdir}"
+  rm -rf squashfs-root
+  chmod +x "FreeDive-${pkgver}-x86_64.AppImage"
+  "./FreeDive-${pkgver}-x86_64.AppImage" --appimage-extract >/dev/null
+}
+
+package() {
+  install -dm755 "${pkgdir}/opt/freedive"
+  cp -a "${srcdir}/squashfs-root/." "${pkgdir}/opt/freedive/"
+  chmod -R a+rX "${pkgdir}/opt/freedive"
+
+  install -dm755 "${pkgdir}/usr/bin"
+  cat > "${pkgdir}/usr/bin/freedive" <<'EOF'
+#!/bin/sh
+exec /opt/freedive/AppRun "$@"
+EOF
+  chmod 755 "${pkgdir}/usr/bin/freedive"
+
+  install -Dm644 "${srcdir}/squashfs-root/freedive.desktop" \
+    "${pkgdir}/usr/share/applications/freedive.desktop"
+  sed -i 's|^Exec=.*|Exec=/usr/bin/freedive %U|' \
+    "${pkgdir}/usr/share/applications/freedive.desktop"
+
+  install -Dm644 "${srcdir}/squashfs-root/freedive.svg" \
+    "${pkgdir}/usr/share/icons/hicolor/scalable/apps/freedive.svg"
+
+  install -Dm644 "${srcdir}/LICENSE-${pkgver}" \
+    "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+  install -Dm644 "${srcdir}/LICENSE-UPSTREAM-${pkgver}" \
+    "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE-UPSTREAM"
+}

@@ -172,6 +172,27 @@ LOCAL_MODEL_CATALOG: list[LocalModelSpec] = [
         ),
     ),
     LocalModelSpec(
+        id="gemma-3-4b-it-qat",
+        name="Gemma 3 4B IT QAT (Q4_0)",
+        tier="light",
+        category="Light / CPU-capable",
+        description="Quantization-Aware Trained 4B vision model (~3.4 GB total). Near-BF16 quality at 4-bit speed.",
+        params_b=4.0,
+        size_gb=3.4,
+        min_ram_gb=8.0,
+        min_vram_gb=4.0,
+        model_file="gemma-3-4b-it-qat-Q4_0.gguf",
+        model_url=(
+            "https://huggingface.co/ggml-org/gemma-3-4b-it-qat-GGUF/resolve/main/"
+            "gemma-3-4b-it-qat-Q4_0.gguf"
+        ),
+        mmproj_file="mmproj-gemma-3-4b-it-qat-f16.gguf",
+        mmproj_url=(
+            "https://huggingface.co/ggml-org/gemma-3-4b-it-qat-GGUF/resolve/main/"
+            "mmproj-model-f16-4B.gguf"
+        ),
+    ),
+    LocalModelSpec(
         id="minicpm-v-2.6",
         name="MiniCPM-V 2.6 (Q4_K_M)",
         tier="mid",
@@ -256,6 +277,48 @@ LOCAL_MODEL_CATALOG: list[LocalModelSpec] = [
         ),
     ),
     LocalModelSpec(
+        id="gemma-3-12b-it-qat",
+        name="Gemma 3 12B IT QAT (Q4_0)",
+        tier="strong",
+        category="Strong PC (12-16+ GB VRAM)",
+        description="Quantization-Aware Trained 12B vision model (~8.0 GB total). Near-BF16 accuracy in 4-bit.",
+        params_b=12.0,
+        size_gb=8.0,
+        min_ram_gb=18.0,
+        min_vram_gb=10.0,
+        model_file="gemma-3-12b-it-qat-Q4_0.gguf",
+        model_url=(
+            "https://huggingface.co/ggml-org/gemma-3-12b-it-qat-GGUF/resolve/main/"
+            "gemma-3-12b-it-qat-Q4_0.gguf"
+        ),
+        mmproj_file="mmproj-gemma-3-12b-it-qat-f16.gguf",
+        mmproj_url=(
+            "https://huggingface.co/ggml-org/gemma-3-12b-it-qat-GGUF/resolve/main/"
+            "mmproj-model-f16-12B.gguf"
+        ),
+    ),
+    LocalModelSpec(
+        id="gemma-3-27b-it-qat",
+        name="Gemma 3 27B IT QAT (Q4_0)",
+        tier="strong",
+        category="Strong PC (12-16+ GB VRAM)",
+        description="Quantization-Aware Trained 27B workstation vision model (~16.8 GB total). Near-BF16 quality.",
+        params_b=27.0,
+        size_gb=16.8,
+        min_ram_gb=32.0,
+        min_vram_gb=18.0,
+        model_file="gemma-3-27b-it-qat-Q4_0.gguf",
+        model_url=(
+            "https://huggingface.co/ggml-org/gemma-3-27b-it-qat-GGUF/resolve/main/"
+            "gemma-3-27b-it-qat-Q4_0.gguf"
+        ),
+        mmproj_file="mmproj-gemma-3-27b-it-qat-f16.gguf",
+        mmproj_url=(
+            "https://huggingface.co/ggml-org/gemma-3-27b-it-qat-GGUF/resolve/main/"
+            "mmproj-model-f16-27B.gguf"
+        ),
+    ),
+    LocalModelSpec(
         id="gemma-4-26b-a4b",
         name="Gemma 4 26B A4B (Q4_0)",
         tier="strong",
@@ -284,12 +347,15 @@ OLLAMA_VISION_MODELS: list[dict[str, Any]] = [
     {"id": "granite3.2-vision:2b", "name": "Granite 3.2 Vision (2B)", "tier": "Light / CPU", "size_gb": 2.4, "note": "Compact document & UI OCR model."},
     {"id": "qwen2.5vl:3b", "name": "Qwen2.5-VL (3B)", "tier": "Light / CPU", "size_gb": 3.2, "note": "Best small CPU model for reading UI & text."},
     {"id": "gemma3:4b", "name": "Gemma 3 (4B)", "tier": "Light / CPU", "size_gb": 3.3, "note": "Strong general vision + reasoning on CPU/4 GB GPU."},
+    {"id": "gemma3:4b-it-qat", "name": "Gemma 3 QAT (4B)", "tier": "Light / CPU", "size_gb": 4.0, "note": "Quantization-Aware Trained 4B — near-BF16 vision quality at 4-bit."},
     {"id": "llava:7b", "name": "LLaVA (7B)", "tier": "Mid GPU (6–8 GB)", "size_gb": 4.7, "note": "Classic open multimodal assistant."},
     {"id": "qwen2.5vl:7b", "name": "Qwen2.5-VL (7B)", "tier": "Mid GPU (6–8 GB)", "size_gb": 6.0, "note": "High-accuracy desktop grounding & UI control."},
     {"id": "minicpm-v:8b", "name": "MiniCPM-V (8B)", "tier": "Mid GPU (6–8 GB)", "size_gb": 5.5, "note": "High-resolution screenshot & OCR specialist."},
     {"id": "llama3.2-vision:11b", "name": "Llama 3.2 Vision (11B)", "tier": "Mid-High GPU (8–12 GB)", "size_gb": 7.9, "note": "Meta's native multimodal vision model."},
     {"id": "gemma3:12b", "name": "Gemma 3 (12B)", "tier": "Strong PC (12+ GB)", "size_gb": 8.1, "note": "High-accuracy vision & multi-step planning."},
+    {"id": "gemma3:12b-it-qat", "name": "Gemma 3 QAT (12B)", "tier": "Strong PC (12+ GB)", "size_gb": 8.9, "note": "Quantization-Aware Trained 12B — near-BF16 vision & planning."},
     {"id": "gemma3:27b", "name": "Gemma 3 (27B)", "tier": "Strong PC (16–24 GB)", "size_gb": 17.0, "note": "Workstation-class local vision model."},
+    {"id": "gemma3:27b-it-qat", "name": "Gemma 3 QAT (27B)", "tier": "Strong PC (18–24 GB)", "size_gb": 18.0, "note": "Quantization-Aware Trained 27B — near-BF16 workstation vision."},
     {"id": "qwen2.5vl:32b", "name": "Qwen2.5-VL (32B)", "tier": "Strong PC (24+ GB)", "size_gb": 21.0, "note": "Heavyweight open GUI & document reasoning."},
     {"id": "qwen2.5vl:72b", "name": "Qwen2.5-VL (72B)", "tier": "Workstation (48+ GB)", "size_gb": 49.0, "note": "Flagship open-weight vision-language model."},
     {"id": "llama4:scout", "name": "Llama 4 Scout (MoE)", "tier": "Workstation (64+ GB)", "size_gb": 67.0, "note": "Native multimodal MoE with huge context."},
@@ -594,7 +660,7 @@ def _badge_for_model(spec: LocalModelSpec, *, ram_total_gb: float, vram_gb: floa
 
     # High-mid GPU (12-15.9 GB VRAM)
     if vram_gb >= 12.0:
-        if spec.id == "gemma-3-12b":
+        if spec.id in ("gemma-3-12b", "gemma-3-12b-it-qat"):
             return BADGE_RECOMMENDED
         if spec.min_vram_gb <= vram_gb:
             return BADGE_FITS_GPU
@@ -610,7 +676,7 @@ def _badge_for_model(spec: LocalModelSpec, *, ram_total_gb: float, vram_gb: floa
 
     # Entry GPU (4-5.9 GB VRAM)
     if vram_gb >= 4.0:
-        if spec.id == "gemma-3-4b-it":
+        if spec.id in ("gemma-3-4b-it", "gemma-3-4b-it-qat"):
             return BADGE_RECOMMENDED
         if spec.min_vram_gb <= vram_gb:
             return BADGE_FITS_GPU

@@ -28,7 +28,7 @@ const TEXT_MAIN: Color32 = Color32::from_rgb(226, 236, 245);
 const MUTED: Color32 = Color32::from_rgb(142, 163, 184);
 const OK_MINT: Color32 = Color32::from_rgb(111, 214, 168);
 const ERR_SOFT: Color32 = Color32::from_rgb(232, 139, 139);
-const VERSION_TAG: &str = "v5.10.5 · noob da";
+const VERSION_TAG: &str = "v5.15.5 · noob da";
 const SPLASH_SECS: f32 = 10.0;
 
 const SPLASH_LOGO_RGBA: &[u8] = include_bytes!("../../../assets/theme/raw/splash_logo_256.rgba");
@@ -573,6 +573,35 @@ struct LocalDownloadState {
     file: String,
 }
 
+#[derive(Clone, Debug, Default)]
+struct UpdateState {
+    status: String,
+    current_version: String,
+    tv_series: String,
+    active_patch: String,
+    tv_active: bool,
+    rolled_back: bool,
+    install_mode: String,
+    install_label: String,
+    can_self_update_appimage: bool,
+    aur_command: String,
+    releases_url: String,
+    message: String,
+    tv_available: bool,
+    tv_patch_id: String,
+    tv_notes: String,
+    tv_size: u64,
+    release_available: bool,
+    latest_version: String,
+    release_url: String,
+    release_notes: String,
+    appimage_size: u64,
+    restart_required: bool,
+    busy: bool,
+    progress_pct: f32,
+    progress_label: String,
+}
+
 struct Dashboard {
     ctx: egui::Context,
     page: Tab,
@@ -641,6 +670,7 @@ struct Dashboard {
     mod_local_llm: bool,
     mod_ui_tars: bool,
     diagnostics_text: String,
+    updater: UpdateState,
     local_hw: LocalHardwareInfo,
     local_models: Vec<LocalModelEntry>,
     local_download: LocalDownloadState,
@@ -804,6 +834,15 @@ impl Dashboard {
             mod_local_llm: false,
             mod_ui_tars: false,
             diagnostics_text: String::new(),
+            updater: UpdateState {
+                current_version: "5.15.5".into(),
+                tv_series: "terminal_velocity-v5.15".into(),
+                install_mode: "source".into(),
+                install_label: "Local build".into(),
+                releases_url: "https://github.com/nng-tsp/FreeDive/releases".into(),
+                message: "Running FreeDive v5.15.5".into(),
+                ..Default::default()
+            },
             local_hw: LocalHardwareInfo::default(),
             local_models: vec![],
             local_download: LocalDownloadState::default(),
@@ -1645,6 +1684,66 @@ impl Dashboard {
                     && !hint.is_empty()
                 {
                     self.hex_install_hint = hint.into();
+                }
+            }
+            if let Some(up) = ev.get("update_progress").and_then(Value::as_object) {
+                self.updater.busy = true;
+                self.updater.progress_pct = (up.get("percent").and_then(Value::as_f64).unwrap_or(0.0) as f32).clamp(0.0, 100.0);
+                if let Some(lbl) = up.get("label").and_then(Value::as_str) {
+                    self.updater.progress_label = lbl.into();
+                }
+            }
+            if let Some(us) = ev.get("update_status").and_then(Value::as_object) {
+                self.updater.busy = false;
+                self.updater.progress_pct = 0.0;
+                self.updater.progress_label.clear();
+                if let Some(v) = us.get("status").and_then(Value::as_str) {
+                    self.updater.status = v.into();
+                }
+                if let Some(v) = us.get("current_version").and_then(Value::as_str) {
+                    self.updater.current_version = v.into();
+                }
+                if let Some(v) = us.get("tv_series").and_then(Value::as_str) {
+                    self.updater.tv_series = v.into();
+                }
+                if let Some(v) = us.get("active_patch").and_then(Value::as_str) {
+                    self.updater.active_patch = v.into();
+                }
+                if let Some(v) = us.get("tv_active").and_then(Value::as_bool) {
+                    self.updater.tv_active = v;
+                }
+                if let Some(v) = us.get("rolled_back").and_then(Value::as_bool) {
+                    self.updater.rolled_back = v;
+                }
+                if let Some(v) = us.get("install_mode").and_then(Value::as_str) {
+                    self.updater.install_mode = v.into();
+                }
+                if let Some(v) = us.get("install_label").and_then(Value::as_str) {
+                    self.updater.install_label = v.into();
+                }
+                if let Some(v) = us.get("can_self_update_appimage").and_then(Value::as_bool) {
+                    self.updater.can_self_update_appimage = v;
+                }
+                if let Some(v) = us.get("aur_command").and_then(Value::as_str) {
+                    self.updater.aur_command = v.into();
+                }
+                if let Some(v) = us.get("releases_url").and_then(Value::as_str) {
+                    self.updater.releases_url = v.into();
+                }
+                if let Some(v) = us.get("message").and_then(Value::as_str) {
+                    self.updater.message = v.into();
+                }
+                self.updater.tv_available = us.get("tv_available").and_then(Value::as_bool).unwrap_or(false);
+                self.updater.tv_patch_id = us.get("tv_patch_id").and_then(Value::as_str).unwrap_or("").into();
+                self.updater.tv_notes = us.get("tv_notes").and_then(Value::as_str).unwrap_or("").into();
+                self.updater.tv_size = us.get("tv_size").and_then(Value::as_u64).unwrap_or(0);
+                self.updater.release_available = us.get("release_available").and_then(Value::as_bool).unwrap_or(false);
+                self.updater.latest_version = us.get("latest_version").and_then(Value::as_str).unwrap_or("").into();
+                self.updater.release_url = us.get("release_url").and_then(Value::as_str).unwrap_or("").into();
+                self.updater.release_notes = us.get("release_notes").and_then(Value::as_str).unwrap_or("").into();
+                self.updater.appimage_size = us.get("appimage_size").and_then(Value::as_u64).unwrap_or(0);
+                if let Some(v) = us.get("restart_required").and_then(Value::as_bool) {
+                    self.updater.restart_required = v;
                 }
             }
             if let Some(diag) = ev.get("diagnostics").and_then(Value::as_object)
@@ -3899,6 +3998,25 @@ impl Dashboard {
         self.textures.icons.id(&self.lunar.icon_pack, kind)
     }
 
+    fn restart_self(&mut self) {
+        if let Some(mut s) = self.session.take() {
+            let _ = s.child.kill();
+        }
+        self.stop_standby();
+        let target = std::env::var_os("APPIMAGE")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .filter(|p| p.is_file())
+            .or_else(|| std::env::current_exe().ok());
+        if let Some(exe) = target
+            && Command::new(&exe).spawn().is_ok()
+        {
+            self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+        self.status = "Update installed — please close and reopen FreeDive.".into();
+    }
+
     fn settings_tab(&mut self, ui: &mut egui::Ui) {
         let idle = self.workers.is_empty();
         let enabled_count = [
@@ -4009,6 +4127,114 @@ impl Dashboard {
                 }
                 if ui.add_enabled(idle, secondary_btn("Copy Diagnostics")).clicked() {
                     self.request("diagnostics");
+                }
+            });
+        });
+
+        card(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                section_header(
+                    ui,
+                    "UPDATES · TERMINAL VELOCITY",
+                    "Hybrid software updates",
+                    "Fast Python fixes via Terminal Velocity patches (~500 KB, auto-rollback) and full AppImage / AUR releases.",
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
+                    let badge = if self.updater.tv_active && !self.updater.active_patch.is_empty() {
+                        format!("v{} · {}", self.updater.current_version, self.updater.active_patch)
+                    } else {
+                        format!("v{} · {}", self.updater.current_version, self.updater.install_label)
+                    };
+                    status_pill(
+                        ui,
+                        &badge,
+                        if self.updater.tv_available || self.updater.release_available {
+                            lunar::color(SKY)
+                        } else {
+                            lunar::color(OK_MINT)
+                        },
+                        lunar::color(SUBCARD),
+                    );
+                });
+            });
+            ui.add_space(4.0);
+            if !self.updater.message.is_empty() {
+                ui.label(RichText::new(&self.updater.message).size(12.5).color(lunar::color(TEXT_MAIN)));
+            }
+            if self.updater.busy {
+                ui.add_space(4.0);
+                let frac = (self.updater.progress_pct / 100.0).clamp(0.0, 1.0);
+                ui.add(
+                    egui::ProgressBar::new(frac)
+                        .text(if self.updater.progress_label.is_empty() {
+                            format!("{:.0}%", self.updater.progress_pct)
+                        } else {
+                            format!("{} ({:.0}%)", self.updater.progress_label, self.updater.progress_pct)
+                        }),
+                );
+            }
+            if self.updater.tv_available && !self.updater.tv_notes.is_empty() {
+                ui.add_space(2.0);
+                ui.label(RichText::new(&self.updater.tv_notes).size(12.0).color(lunar::color(MUTED)));
+            }
+            if self.updater.release_available && !self.updater.release_notes.is_empty() {
+                ui.add_space(2.0);
+                ui.label(RichText::new(&self.updater.release_notes).size(12.0).color(lunar::color(MUTED)));
+            }
+            ui.add_space(6.0);
+            let can_act = idle && !self.updater.busy;
+            ui.horizontal_wrapped(|ui| {
+                if ui.add_enabled(can_act, primary("Check for updates")).clicked() {
+                    self.updater.busy = true;
+                    self.updater.progress_label = "Checking GitHub Releases…".into();
+                    self.request("update_check");
+                }
+                if self.updater.tv_available {
+                    let kb = (self.updater.tv_size / 1024).max(1);
+                    let lbl = format!("Install {} ({kb} KB)", self.updater.tv_patch_id);
+                    if ui.add_enabled(can_act, primary(&lbl)).clicked() {
+                        self.updater.busy = true;
+                        self.updater.progress_pct = 0.0;
+                        self.updater.progress_label = format!("Downloading {}…", self.updater.tv_patch_id);
+                        self.request("update_apply_tv");
+                    }
+                }
+                if self.updater.release_available {
+                    if self.updater.can_self_update_appimage {
+                        let mb = (self.updater.appimage_size as f64 / (1024.0 * 1024.0)).max(1.0);
+                        let lbl = format!("Update AppImage to v{} ({mb:.0} MB)", self.updater.latest_version);
+                        if ui.add_enabled(can_act, primary(&lbl)).clicked() {
+                            self.updater.busy = true;
+                            self.updater.progress_pct = 0.0;
+                            self.updater.progress_label = format!("Downloading v{}…", self.updater.latest_version);
+                            self.request("update_apply_appimage");
+                        }
+                    } else if self.updater.install_mode == "aur" && !self.updater.aur_command.is_empty() {
+                        let lbl = format!("Copy: {}", self.updater.aur_command);
+                        if ui.add(secondary_btn(&lbl)).clicked() {
+                            self.ctx.copy_text(self.updater.aur_command.clone());
+                            self.status = format!("Copied `{}` to clipboard", self.updater.aur_command);
+                        }
+                    } else {
+                        let url = if self.updater.release_url.is_empty() {
+                            self.updater.releases_url.clone()
+                        } else {
+                            self.updater.release_url.clone()
+                        };
+                        if ui.add(secondary_btn("Open GitHub Release")).clicked() {
+                            ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+                        }
+                    }
+                }
+                if self.updater.tv_active
+                    && ui.add_enabled(can_act, secondary_btn("Rollback patch")).clicked()
+                {
+                    self.request("update_rollback_tv");
+                }
+                if self.updater.restart_required
+                    && ui.add(primary("Restart FreeDive")).clicked()
+                {
+                    self.restart_self();
                 }
             });
         });

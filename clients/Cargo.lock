@@ -1471,7 +1471,7 @@ dependencies = [
 
 [[package]]
 name = "freedive"
-version = "5.10.5"
+version = "5.15.5"
 dependencies = [
  "eframe",
  "serde_json",
@@ -1479,7 +1479,7 @@ dependencies = [
 
 [[package]]
 name = "freedive-client-core"
-version = "5.10.5"
+version = "5.15.5"
 dependencies = [
  "freedive-protocol",
  "getrandom 0.4.4",
@@ -1490,7 +1490,7 @@ dependencies = [
 
 [[package]]
 name = "freedive-gate"
-version = "5.10.5"
+version = "5.15.5"
 dependencies = [
  "fancy-regex",
  "freedive-lines",
@@ -1502,7 +1502,7 @@ dependencies = [
 
 [[package]]
 name = "freedive-lines"
-version = "5.10.5"
+version = "5.15.5"
 dependencies = [
  "freedive-pycompat",
  "serde_json",
@@ -1510,7 +1510,7 @@ dependencies = [
 
 [[package]]
 name = "freedive-linux"
-version = "5.10.5"
+version = "5.15.5"
 dependencies = [
  "ab_glyph",
  "epaint_default_fonts",
@@ -1528,11 +1528,11 @@ dependencies = [
 
 [[package]]
 name = "freedive-local"
-version = "5.10.5"
+version = "5.15.5"
 
 [[package]]
 name = "freedive-protocol"
-version = "5.10.5"
+version = "5.15.5"
 dependencies = [
  "serde",
  "serde_json",
@@ -1540,7 +1540,7 @@ dependencies = [
 
 [[package]]
 name = "freedive-pycompat"
-version = "5.10.5"
+version = "5.15.5"
 dependencies = [
  "fancy-regex",
 ]
