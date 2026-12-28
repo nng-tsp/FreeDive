@@ -24,6 +24,16 @@ _WARMUP_DONE = False
 _WARMUP_ERROR: str | None = None
 _OCR_CACHE: OrderedDict[str, tuple[int, int, float, list[Any]]] = OrderedDict()
 _OCR_CACHE_MAX = 4
+_CACHE_LOCK = threading.Lock()
+# Latest pre-indexed screen snapshot: (monotonic_ts, img_w, img_h, scale, thumb_bytes, results)
+_LATEST_INDEX: tuple[float, int, int, float, bytes, list[Any]] | None = None
+_PREINDEX_LOCK = threading.Lock()
+_PREINDEX_EVENT = threading.Event()
+_PREINDEX_PENDING: bytes | None = None
+_PREINDEX_THREAD_STARTED = False
+_PREINDEX_MIN_INTERVAL_S = 1.5
+_PREINDEX_DEBOUNCE_S = 0.35
+_PREINDEX_THUMB_SIZE = (32, 18)
 
 # Phrases already handled by instant.py at the current pointer position.
 _POINTER_ONLY_TARGETS = frozenset(
@@ -53,6 +63,126 @@ def is_enabled() -> bool:
     """Return False only if explicitly disabled via FREEDIVE_OCR=0."""
     val = os.environ.get("FREEDIVE_OCR", "1").strip().lower()
     return val not in ("0", "false", "no", "off")
+
+
+def preindex_enabled() -> bool:
+    """True unless explicitly disabled via FREEDIVE_OCR_PREINDEX=0."""
+    if not is_enabled():
+        return False
+    val = os.environ.get("FREEDIVE_OCR_PREINDEX", "1").strip().lower()
+    return val not in ("0", "false", "no", "off")
+
+
+def _frame_thumb(image_bytes: bytes) -> bytes | None:
+    """Compute a tiny 32x18 grayscale fingerprint (~0.3 ms) for screen-change detection."""
+    try:
+        from PIL import Image
+
+        with Image.open(io.BytesIO(image_bytes)) as img:
+            return img.convert("L").resize(_PREINDEX_THUMB_SIZE, Image.Resampling.BILINEAR).tobytes()
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _thumb_diff(a: bytes | None, b: bytes | None) -> float:
+    """Mean absolute pixel difference (0..255) between two thumbnails."""
+    if not a or not b or len(a) != len(b):
+        return 255.0
+    total = sum(abs(x - y) for x, y in zip(a, b))
+    return total / float(len(a))
+
+
+def _run_ocr_and_cache(image_bytes: bytes, engine: Any, *, thumb: bytes | None = None) -> tuple[int, int, float, list[Any]] | None:
+    global _LATEST_INDEX
+    try:
+        import numpy as np
+        from PIL import Image
+
+        with Image.open(io.BytesIO(image_bytes)) as img:
+            rgb = img.convert("RGB")
+            img_w, img_h = rgb.size
+            if thumb is None:
+                thumb = rgb.convert("L").resize(_PREINDEX_THUMB_SIZE, Image.Resampling.BILINEAR).tobytes()
+            scale = 1.0
+            if img_w > 1024:
+                scale = 1024.0 / float(img_w)
+                rgb = rgb.resize((1024, max(1, int(round(img_h * scale)))), Image.Resampling.BILINEAR)
+            arr = np.asarray(rgb)
+        try:
+            results, _ = engine(arr, use_cls=False)
+        except TypeError:
+            results, _ = engine(arr)
+    except Exception:  # noqa: BLE001
+        return None
+    res_list = list(results or [])
+    cache_key = hashlib.sha1(image_bytes).hexdigest()
+    now = time.monotonic()
+    with _CACHE_LOCK:
+        _OCR_CACHE[cache_key] = (img_w, img_h, scale, res_list)
+        _OCR_CACHE.move_to_end(cache_key)
+        while len(_OCR_CACHE) > _OCR_CACHE_MAX:
+            _OCR_CACHE.popitem(last=False)
+        if thumb:
+            _LATEST_INDEX = (now, img_w, img_h, scale, thumb, res_list)
+    return (img_w, img_h, scale, res_list)
+
+
+def _preindex_worker() -> None:
+    global _PREINDEX_PENDING
+    last_run = 0.0
+    while True:
+        _PREINDEX_EVENT.wait()
+        # Debounce rapid frame bursts (scrolling / video) so we only index settled screens.
+        time.sleep(_PREINDEX_DEBOUNCE_S)
+        with _PREINDEX_LOCK:
+            payload = _PREINDEX_PENDING
+            _PREINDEX_PENDING = None
+            _PREINDEX_EVENT.clear()
+        if not payload or not preindex_enabled():
+            continue
+        engine = _ENGINE
+        if engine is None:
+            continue
+        now = time.monotonic()
+        wait_s = _PREINDEX_MIN_INTERVAL_S - (now - last_run)
+        if wait_s > 0.0:
+            time.sleep(min(wait_s, _PREINDEX_MIN_INTERVAL_S))
+            with _PREINDEX_LOCK:
+                if _PREINDEX_PENDING is not None:
+                    payload = _PREINDEX_PENDING
+                    _PREINDEX_PENDING = None
+                    _PREINDEX_EVENT.clear()
+        cache_key = hashlib.sha1(payload).hexdigest()
+        with _CACHE_LOCK:
+            if cache_key in _OCR_CACHE:
+                continue
+            latest_thumb = _LATEST_INDEX[4] if _LATEST_INDEX is not None else None
+        thumb = _frame_thumb(payload)
+        if latest_thumb is not None and _thumb_diff(thumb, latest_thumb) < 3.0:
+            continue
+        _run_ocr_and_cache(payload, engine, thumb=thumb)
+        last_run = time.monotonic()
+
+
+def schedule_preindex(image_bytes: bytes) -> None:
+    """Queue the newest screen frame for debounced background OCR pre-indexing.
+
+    Zero-overhead when idle: sleeps completely until a new frame arrives, only
+    runs once RapidOCR is already warmed up, and skips unchanged screens.
+    """
+    global _PREINDEX_PENDING, _PREINDEX_THREAD_STARTED
+    if not image_bytes or _ENGINE is None or not preindex_enabled():
+        return
+    with _PREINDEX_LOCK:
+        _PREINDEX_PENDING = image_bytes
+        if not _PREINDEX_THREAD_STARTED:
+            _PREINDEX_THREAD_STARTED = True
+            threading.Thread(
+                target=_preindex_worker,
+                name="freedive-ocr-preindex",
+                daemon=True,
+            ).start()
+        _PREINDEX_EVENT.set()
 
 
 def ocr_ready() -> bool:
@@ -196,33 +326,30 @@ def find_text_bbox(
     if engine is None:
         return None
     cache_key = hashlib.sha1(image_bytes).hexdigest()
-    cached = _OCR_CACHE.get(cache_key)
+    with _CACHE_LOCK:
+        cached = _OCR_CACHE.get(cache_key)
+        if cached is not None:
+            _OCR_CACHE.move_to_end(cache_key)
+        latest = _LATEST_INDEX
+
     if cached is not None:
-        _OCR_CACHE.move_to_end(cache_key)
         img_w, img_h, scale, results = cached
     else:
-        try:
-            import numpy as np
-            from PIL import Image
-
-            with Image.open(io.BytesIO(image_bytes)) as img:
-                rgb = img.convert("RGB")
-                img_w, img_h = rgb.size
-                scale = 1.0
-                if img_w > 1024:
-                    scale = 1024.0 / float(img_w)
-                    rgb = rgb.resize((1024, max(1, int(round(img_h * scale)))), Image.Resampling.BILINEAR)
-                arr = np.asarray(rgb)
-            try:
-                results, _ = engine(arr, use_cls=False)
-            except TypeError:
-                results, _ = engine(arr)
-        except Exception:  # noqa: BLE001
-            return None
-        results = list(results or [])
-        _OCR_CACHE[cache_key] = (img_w, img_h, scale, results)
-        while len(_OCR_CACHE) > _OCR_CACHE_MAX:
-            _OCR_CACHE.popitem(last=False)
+        # Fast path (~2-5 ms): reuse a fresh background pre-indexed screen if only
+        # minor pixels changed (clock tick, cursor glide, or HUD bar).
+        reused = None
+        thumb = None
+        if latest is not None and (time.monotonic() - latest[0]) <= 6.0:
+            thumb = _frame_thumb(image_bytes)
+            if _thumb_diff(thumb, latest[4]) < 6.5:
+                reused = (latest[1], latest[2], latest[3], latest[5])
+        if reused is not None:
+            img_w, img_h, scale, results = reused
+        else:
+            fresh = _run_ocr_and_cache(image_bytes, engine, thumb=thumb)
+            if fresh is None:
+                return None
+            img_w, img_h, scale, results = fresh
     if not results:
         return None
 

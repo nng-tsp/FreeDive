@@ -815,17 +815,20 @@ class Session:
         meta = {"client_ts": ts, "display": self.display}
         if self._frame_generation:
             meta["hold_generation"] = self._frame_generation if self.frames_held is None else -1
+        changed = not prev or prev.jpeg != payload
         self.ring.push(
             Frame(
                 payload,
                 w,
                 h,
                 self.clock.now(),
-                changed=not prev or prev.jpeg != payload,
+                changed=changed,
                 meta=meta,
             ),
             seq=seq,
         )
+        if changed and payload:
+            ocr_local.schedule_preindex(payload)
 
     def guard_tripped(self):
         return self.frame_guard is not None and bool(self.frame_guard.tripped)
