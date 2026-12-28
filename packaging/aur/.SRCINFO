@@ -21,7 +21,7 @@ pkgbase = freedive-bin
 	source_x86_64 = FreeDive-5.15.10-x86_64.AppImage::https://github.com/nng-tsp/FreeDive/releases/download/v5.15.10/FreeDive-x86_64.AppImage
 	source_x86_64 = LICENSE-5.15.10::https://raw.githubusercontent.com/nng-tsp/FreeDive/v5.15.10/LICENSE
 	source_x86_64 = LICENSE-UPSTREAM-5.15.10::https://raw.githubusercontent.com/nng-tsp/FreeDive/v5.15.10/LICENSE-UPSTREAM
-	sha256sums_x86_64 = 4063b90cb3e910c45fa5dd792e123ae25d2748f8f6277ea4d3f6dfab03a478ff
+	sha256sums_x86_64 = 01f218cc463185914e13a6f2f821ae0163083e688b3d0680cd9d769ad263b35c
 	sha256sums_x86_64 = d8a6cc31abc16b6748c7a21f21611f5a1ec33f67d22ca23d7da1c19b95496bee
 	sha256sums_x86_64 = 88609e5af51d7179633b2f967375596b4d99dc9f3c58d713d3be57b23ba9d9ad
 
