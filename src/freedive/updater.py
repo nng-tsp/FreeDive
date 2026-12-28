@@ -123,16 +123,38 @@ def detect_install_mode(environ: dict[str, str] | None = None) -> dict[str, Any]
     }
 
 
+def _installed_tv_info(current_version: str, tv_dir: Path | None = None) -> tuple[str, int, bool]:
+    """Return ``(patch_id, revision, active_or_installed)`` from runtime + on-disk manifest."""
+    patch_id = freedive.TERMINAL_VELOCITY_PATCH
+    rev = int(freedive.TERMINAL_VELOCITY_REVISION or 0)
+    active = bool(freedive.TERMINAL_VELOCITY_ACTIVE)
+    root = tv_dir if tv_dir is not None else freedive.TERMINAL_VELOCITY_DIR
+    manifest_path = root / "manifest.json"
+    if manifest_path.is_file():
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            if str(manifest.get("base_version") or "").strip() == current_version:
+                disk_rev = int(manifest.get("revision") or 0)
+                if disk_rev >= rev:
+                    rev = disk_rev
+                    patch_id = str(manifest.get("patch_id") or patch_id).strip()
+                    active = True
+        except (OSError, ValueError, TypeError):
+            pass
+    return patch_id, rev, active
+
+
 def local_status() -> dict[str, Any]:
     """Return instant, zero-network local updater status for UI initialization."""
     install = detect_install_mode()
+    patch_id, rev, tv_active = _installed_tv_info(freedive.__version__)
     return {
         "status": "idle",
         "current_version": freedive.__version__,
         "tv_series": terminal_velocity_series(freedive.__version__),
-        "active_patch": freedive.TERMINAL_VELOCITY_PATCH,
-        "active_revision": freedive.TERMINAL_VELOCITY_REVISION,
-        "tv_active": bool(freedive.TERMINAL_VELOCITY_ACTIVE),
+        "active_patch": patch_id,
+        "active_revision": rev,
+        "tv_active": tv_active,
         "rolled_back": bool(freedive.TERMINAL_VELOCITY_ROLLED_BACK),
         "install_mode": install["mode"],
         "install_label": install["label"],
@@ -143,8 +165,8 @@ def local_status() -> dict[str, Any]:
             f"Rolled back a broken Terminal Velocity patch — running stock v{freedive.__version__}."
             if freedive.TERMINAL_VELOCITY_ROLLED_BACK
             else (
-                f"Running v{freedive.__version__} · {freedive.TERMINAL_VELOCITY_PATCH}"
-                if freedive.TERMINAL_VELOCITY_ACTIVE and freedive.TERMINAL_VELOCITY_PATCH
+                f"Running v{freedive.__version__} · {patch_id}"
+                if tv_active and patch_id
                 else f"Running FreeDive v{freedive.__version__}"
             )
         ),
@@ -191,6 +213,10 @@ def check_for_updates(
     base = local_status()
     base["current_version"] = cur_str
     base["tv_series"] = tv_tag
+    installed_patch_id, installed_rev, installed_active = _installed_tv_info(cur_str)
+    base["active_patch"] = installed_patch_id
+    base["active_revision"] = installed_rev
+    base["tv_active"] = installed_active
 
     owns_client = client is None
     http = client if client is not None else _http_client()
@@ -255,7 +281,7 @@ def check_for_updates(
                     patch_asset = assets.get(asset_name)
                     sha = str(manifest.get("sha256") or "").strip().lower()
                     if (
-                        rev > freedive.TERMINAL_VELOCITY_REVISION
+                        rev > installed_rev
                         and patch_asset
                         and SHA256_RE.match(sha)
                     ):
@@ -310,7 +336,7 @@ def check_for_updates(
             if base.get("install_mode") == "aur" and arch_pkg_asset and arch_pkg_asset.get("browser_download_url"):
                 rel_info["aur_command"] = f"sudo pacman -U {arch_pkg_asset['browser_download_url']}"
 
-        out = {**base, **tv_info, **rel_info}
+        out = {**base, "tv_available": False, "release_available": False, **tv_info, **rel_info}
         if rel_info.get("release_available"):
             out["status"] = "release_available"
             out["message"] = f"FreeDive v{rel_info['latest_version']} is available (you have v{cur_str})."
@@ -320,8 +346,8 @@ def check_for_updates(
         else:
             out["status"] = "up_to_date"
             out["message"] = (
-                f"You're up to date (v{cur_str} · {freedive.TERMINAL_VELOCITY_PATCH})."
-                if freedive.TERMINAL_VELOCITY_ACTIVE and freedive.TERMINAL_VELOCITY_PATCH
+                f"You're up to date (v{cur_str} · {installed_patch_id})."
+                if installed_active and installed_patch_id
                 else f"You're up to date (FreeDive v{cur_str})."
             )
         return out
@@ -497,6 +523,8 @@ def apply_terminal_velocity_patch(
         return {
             **info,
             "status": "installed_patch",
+            "tv_available": False,
+            "tv_notes": "",
             "active_patch": str(info["tv_patch_id"]),
             "active_revision": int(info["tv_revision"]),
             "tv_active": True,
@@ -584,6 +612,9 @@ def apply_appimage_update(
         return {
             **info,
             "status": "installed_appimage",
+            "release_available": False,
+            "release_notes": "",
+            "tv_available": False,
             "restart_required": True,
             "appimage_path": str(target),
             "message": f"Updated AppImage to v{info['latest_version']}. Click Restart FreeDive to launch it.",

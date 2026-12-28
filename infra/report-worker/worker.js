@@ -1,29 +1,37 @@
 /**
- * FreeDive Dual Issue Relay — Cloudflare Worker (Free Tier)
+ * FreeDive Private Two-Way Issue Relay — Cloudflare Worker (Free Tier)
  *
- * Receives anonymous, zero-account bug reports from the FreeDive app and:
- *   1. Stores every report + screenshot in Cloudflare KV (REPORTS_KV) so your
- *      PC can pull them anytime via `scripts/pull_reports.py` (works 24/7 even
- *      when your PC is off).
- *   2. Immediately forwards a formatted notification + embedded screenshot to
- *      your private Discord `#bug-reports` webhook (DISCORD_WEBHOOK_URL secret).
- *
- * Secrets (set via `wrangler secret put`, NEVER committed to git):
- *   - ADMIN_TOKEN         : Bearer token used by `scripts/pull_reports.py`
- *   - DISCORD_WEBHOOK_URL : Optional Discord channel webhook URL
- *
- * KV binding (wrangler.toml):
- *   - REPORTS_KV
+ * Users never need a Discord or GitHub account:
+ *   1. POST /report
+ *      - Saves report + optional screenshot in Cloudflare KV (REPORTS_KV) with
+ *        a per-report `reply_token` returned only to the submitting user.
+ *      - Also posts the report to Discord #bugs-and-glitches under an anonymous
+ *        username (`Anonymous Diver #XXXX`) if DISCORD_WEBHOOK_URL is set.
+ *   2. GET /report/<id>?token=<reply_token>
+ *      - Lets the submitting user read maintainer replies directly inside
+ *        FreeDive's Reports tab.
+ *   3. GET /inbox, POST /inbox/<id>/ack, POST /inbox/<id>/reply, DELETE /inbox/<id>
+ *      - Maintainer-only endpoints (Bearer ADMIN_TOKEN).
+ *      - Replying saves the reply in KV (for the user's app) AND automatically
+ *        posts the reply to Discord #bugs-and-glitches referencing the anonymous
+ *        reporter (`Anonymous Diver #XXXX`).
  */
 
 const MAX_BODY_BYTES = 3 * 1024 * 1024; // 3 MiB
-const RATE_LIMIT_PER_HOUR = 5;
+const RATE_LIMIT_PER_HOUR = 6;
+const TTL_30_DAYS = 30 * 24 * 3600;
 
 function jsonResp(data, status = 200) {
   return new Response(JSON.stringify(data), {
     status,
     headers: { "content-type": "application/json; charset=utf-8" },
   });
+}
+
+function randomToken(bytes = 18) {
+  const arr = new Uint8Array(bytes);
+  crypto.getRandomValues(arr);
+  return Array.from(arr, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
 function base64ToBytes(b64) {
@@ -33,8 +41,14 @@ function base64ToBytes(b64) {
   return out;
 }
 
-async function sendToDiscord(webhookUrl, id, report) {
+function anonLabel(id) {
+  return `Anonymous Diver #${String(id || "0000").slice(-4).toUpperCase()}`;
+}
+
+async function postReportToDiscord(webhookUrl, id, report) {
+  const anonName = anonLabel(id);
   const title = (report.title || "FreeDive Bug Report").slice(0, 140);
+  const threadName = `${title.slice(0, 82)} (#${String(id || "").slice(-4).toUpperCase()})`;
   const desc = (report.description || "").slice(0, 1800);
   const diag = (report.diagnostics || "").slice(0, 900);
   const meta = [
@@ -46,54 +60,92 @@ async function sendToDiscord(webhookUrl, id, report) {
     .join(" | ");
 
   const embed = {
-    title: `Bug Report #${id}: ${title}`,
+    title: `${title} (#${id})`,
     description: desc,
     color: 0x38bdf8,
     fields: [
       { name: "Environment", value: meta || "Unknown", inline: false },
       ...(diag ? [{ name: "Diagnostics (redacted)", value: "```text\n" + diag + "\n```", inline: false }] : []),
     ],
+    footer: { text: `Submitted anonymously via FreeDive · ID ${id}` },
     timestamp: report.created_at || new Date().toISOString(),
   };
 
-  const anonTag = String(id || "0000").slice(-4).toUpperCase();
-  const anonName = `Anonymous Diver #${anonTag}`;
-
+  const url = `${webhookUrl}${webhookUrl.includes("?") ? "&" : "?"}wait=true`;
+  let resp;
   if (report.screenshot_b64) {
     const form = new FormData();
     const fname = (report.screenshot_name || "screenshot.jpg").replace(/[^A-Za-z0-9._-]/g, "_");
     embed.image = { url: `attachment://${fname}` };
-    form.append("payload_json", JSON.stringify({ username: anonName, embeds: [embed] }));
+    form.append("payload_json", JSON.stringify({ username: anonName, thread_name: threadName, embeds: [embed] }));
     const bytes = base64ToBytes(report.screenshot_b64);
     form.append("files[0]", new Blob([bytes], { type: "image/jpeg" }), fname);
-    await fetch(webhookUrl, { method: "POST", body: form });
+    resp = await fetch(url, { method: "POST", body: form });
   } else {
-    await fetch(webhookUrl, {
+    resp = await fetch(url, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ username: anonName, embeds: [embed] }),
+      body: JSON.stringify({ username: anonName, thread_name: threadName, embeds: [embed] }),
     });
   }
+  if (resp && resp.ok) {
+    try {
+      const data = await resp.json();
+      return String(data?.channel_id || "");
+    } catch {
+      return "";
+    }
+  }
+  return "";
+}
+
+async function postReplyToDiscord(webhookUrl, id, record, reply, status) {
+  const anonName = anonLabel(id);
+  const statusColor = status === "resolved" ? 0x34d399 : 0x38bdf8;
+  const embed = {
+    title: `Maintainer Reply · ${(record.title || "Bug Report").slice(0, 100)}`,
+    description: reply.message.slice(0, 1900),
+    color: statusColor,
+    fields: [
+      { name: "Status", value: status.toUpperCase(), inline: true },
+      { name: "Report ID", value: `#${id}`, inline: true },
+    ],
+    footer: { text: "Maintainer reply · also delivered inside FreeDive's Reports tab" },
+    timestamp: reply.created_at || new Date().toISOString(),
+  };
+  const threadId = String(record.discord_thread_id || "").trim();
+  const payload = threadId
+    ? { username: anonName, embeds: [embed] }
+    : { username: anonName, thread_name: `Reply to ${anonName} (#${id})`.slice(0, 95), embeds: [embed] };
+  const targetUrl = threadId
+    ? `${webhookUrl}${webhookUrl.includes("?") ? "&" : "?"}thread_id=${encodeURIComponent(threadId)}`
+    : webhookUrl;
+  await fetch(targetUrl, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(payload),
+  });
 }
 
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+    if (!env.REPORTS_KV) {
+      return jsonResp({ error: "REPORTS_KV not bound" }, 500);
+    }
 
-    // 1. Public endpoint: POST /report (called by FreeDive desktop app)
+    // 1. Public: Submit a new bug report
     if (request.method === "POST" && url.pathname === "/report") {
       const len = Number(request.headers.get("content-length") || "0");
       if (len > MAX_BODY_BYTES) return jsonResp({ error: "Payload too large" }, 413);
 
       const ip = request.headers.get("cf-connecting-ip") || "unknown";
-      if (env.REPORTS_KV) {
-        const rlKey = `rl:${ip}:${Math.floor(Date.now() / 3600000)}`;
-        const count = Number((await env.REPORTS_KV.get(rlKey)) || "0");
-        if (count >= RATE_LIMIT_PER_HOUR) {
-          return jsonResp({ error: "Rate limit exceeded" }, 429);
-        }
-        await env.REPORTS_KV.put(rlKey, String(count + 1), { expirationTtl: 3600 });
+      const rlKey = `rl:${ip}:${Math.floor(Date.now() / 3600000)}`;
+      const count = Number((await env.REPORTS_KV.get(rlKey)) || "0");
+      if (count >= RATE_LIMIT_PER_HOUR) {
+        return jsonResp({ error: "Rate limit exceeded" }, 429);
       }
+      await env.REPORTS_KV.put(rlKey, String(count + 1), { expirationTtl: 3600 });
 
       let report;
       try {
@@ -106,8 +158,12 @@ export default {
       }
 
       const id = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+      const replyToken = randomToken(16);
+      const createdAt = String(report.created_at || new Date().toISOString());
+
       const record = {
         id,
+        reply_token: replyToken,
         title: String(report.title || "").slice(0, 140),
         description: String(report.description || "").slice(0, 4000),
         app_version: String(report.app_version || "").slice(0, 32),
@@ -118,45 +174,119 @@ export default {
         diagnostics: String(report.diagnostics || "").slice(0, 16000),
         screenshot_b64: typeof report.screenshot_b64 === "string" ? report.screenshot_b64 : "",
         screenshot_name: String(report.screenshot_name || "screenshot.jpg").slice(0, 64),
-        created_at: String(report.created_at || new Date().toISOString()),
+        created_at: createdAt,
+        status: "open",
+        replies: [],
       };
 
-      // Option 1: Save to 24/7 private PC inbox (KV, kept 30 days until pulled)
-      if (env.REPORTS_KV) {
-        await env.REPORTS_KV.put(`report:${id}`, JSON.stringify(record), {
-          expirationTtl: 30 * 24 * 3600,
-        });
-      }
+      await env.REPORTS_KV.put(`report:${id}`, JSON.stringify(record), {
+        expirationTtl: TTL_30_DAYS,
+      });
 
-      // Option 2: Forward immediately to Discord #bug-reports (if configured)
       if (env.DISCORD_WEBHOOK_URL) {
         try {
-          await sendToDiscord(env.DISCORD_WEBHOOK_URL, id, record);
+          const threadId = await postReportToDiscord(env.DISCORD_WEBHOOK_URL, id, record);
+          if (threadId) {
+            record.discord_thread_id = threadId;
+            await env.REPORTS_KV.put(`report:${id}`, JSON.stringify(record), {
+              expirationTtl: TTL_30_DAYS,
+            });
+          }
         } catch {
-          // Don't fail the user's submission if Discord is briefly unreachable
+          // Never fail user submission if Discord is briefly unreachable
         }
       }
 
-      return jsonResp({ ok: true, id }, 201);
+      return jsonResp({ ok: true, id, reply_token: replyToken }, 201);
     }
 
-    // 2. Maintainer-only inbox endpoints (used by scripts/pull_reports.py)
+    // 2. User-scoped: Check status & maintainer replies for a report they submitted
+    if (request.method === "GET" && url.pathname.startsWith("/report/")) {
+      const id = url.pathname.slice("/report/".length).trim();
+      const token = (url.searchParams.get("token") || "").trim();
+      if (!id || !token) return jsonResp({ error: "Missing id or token" }, 400);
+      const raw = await env.REPORTS_KV.get(`report:${id}`);
+      if (!raw) return jsonResp({ error: "Report not found" }, 404);
+      const record = JSON.parse(raw);
+      if (!record.reply_token || record.reply_token !== token) {
+        return jsonResp({ error: "Forbidden" }, 403);
+      }
+      return jsonResp({
+        id: record.id,
+        title: record.title,
+        status: record.status || "open",
+        created_at: record.created_at,
+        replies: Array.isArray(record.replies) ? record.replies : [],
+      });
+    }
+
+    // 3. Maintainer-only endpoints (Bearer ADMIN_TOKEN)
     const auth = request.headers.get("authorization") || "";
     if (!env.ADMIN_TOKEN || auth !== `Bearer ${env.ADMIN_TOKEN}`) {
       return jsonResp({ error: "Unauthorized" }, 401);
     }
-    if (!env.REPORTS_KV) {
-      return jsonResp({ error: "REPORTS_KV not bound" }, 500);
-    }
 
     if (request.method === "GET" && url.pathname === "/inbox") {
+      const includePulled = url.searchParams.get("all") === "1";
       const list = await env.REPORTS_KV.list({ prefix: "report:" });
       const reports = [];
       for (const key of list.keys) {
         const raw = await env.REPORTS_KV.get(key.name);
-        if (raw) reports.push(JSON.parse(raw));
+        if (!raw) continue;
+        const rec = JSON.parse(raw);
+        if (!includePulled && rec.pulled) continue;
+        const { reply_token: _tok, ...safe } = rec;
+        reports.push(safe);
       }
       return jsonResp({ reports });
+    }
+
+    if (request.method === "POST" && url.pathname.startsWith("/inbox/") && url.pathname.endsWith("/ack")) {
+      const id = url.pathname.slice("/inbox/".length, -"/ack".length);
+      const raw = await env.REPORTS_KV.get(`report:${id}`);
+      if (!raw) return jsonResp({ error: "Not found" }, 404);
+      const rec = JSON.parse(raw);
+      rec.pulled = true;
+      await env.REPORTS_KV.put(`report:${id}`, JSON.stringify(rec), { expirationTtl: TTL_30_DAYS });
+      return jsonResp({ ok: true, id });
+    }
+
+    // Post a maintainer reply -> saves for user's app AND posts anonymously to Discord
+    if (request.method === "POST" && url.pathname.startsWith("/inbox/") && url.pathname.endsWith("/reply")) {
+      const id = url.pathname.slice("/inbox/".length, -"/reply".length);
+      const raw = await env.REPORTS_KV.get(`report:${id}`);
+      if (!raw) return jsonResp({ error: "Not found" }, 404);
+      let body;
+      try {
+        body = await request.json();
+      } catch {
+        return jsonResp({ error: "Invalid JSON" }, 400);
+      }
+      const message = String(body?.message || "").trim().slice(0, 4000);
+      if (!message) return jsonResp({ error: "Missing reply message" }, 400);
+      const status = String(body?.status || "replied").trim().slice(0, 32);
+
+      const rec = JSON.parse(raw);
+      if (!Array.isArray(rec.replies)) rec.replies = [];
+      const reply = {
+        from: "maintainer",
+        message,
+        created_at: new Date().toISOString(),
+      };
+      rec.replies.push(reply);
+      rec.status = status;
+      rec.pulled = true;
+      await env.REPORTS_KV.put(`report:${id}`, JSON.stringify(rec), { expirationTtl: TTL_30_DAYS });
+
+      if (env.DISCORD_WEBHOOK_URL) {
+        try {
+          await postReplyToDiscord(env.DISCORD_WEBHOOK_URL, id, rec, reply, status);
+        } catch {
+          // Never fail reply if Discord is briefly unreachable
+        }
+      }
+
+      return jsonResp({ ok: true, id, status, reply });
     }
 
     if (request.method === "DELETE" && url.pathname.startsWith("/inbox/")) {

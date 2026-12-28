@@ -80,8 +80,9 @@ def main() -> int:
             meta = {k: v for k, v in rep.items() if k != "screenshot_b64"}
             (folder / "meta.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
 
-            http.delete(f"{base}/inbox/{rid}").raise_for_status()
-            print(f"Saved report -> {folder}")
+            # Mark as pulled (keeps record alive in KV so you can reply via scripts/reply_report.py)
+            http.post(f"{base}/inbox/{rid}/ack").raise_for_status()
+            print(f"Saved report -> {folder}  (reply with: .venv/bin/python scripts/reply_report.py {rid} \"Your reply\")")
     print(f"Pulled {len(reports)} report(s) into {INBOX_DIR}")
     return 0
 

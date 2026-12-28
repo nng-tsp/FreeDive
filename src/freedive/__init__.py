@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 import shutil
 
-__version__ = "5.15.5"
+__version__ = "5.15.10"
 __codename__ = "noob da"
 
 TERMINAL_VELOCITY_DIR: Path = Path.home() / ".local" / "share" / "freedive" / "terminal_velocity"
@@ -52,26 +52,36 @@ def _bootstrap_terminal_velocity() -> None:
 
     pending_path = tv_dir / ".boot_pending"
     if pending_path.exists():
-        # Previous launch crashed before reaching healthy startup — auto-rollback.
+        # Only treat as a crash if the previous process is actually dead (never trip on concurrent helpers).
+        still_alive = False
         try:
-            manifest_path.replace(tv_dir / "manifest.disabled.json")
-        except OSError:
-            pass
-        try:
-            pending_path.unlink(missing_ok=True)
-        except OSError:
-            pass
-        TERMINAL_VELOCITY_ROLLED_BACK = True
-        return
+            prev_pid = int(pending_path.read_text(encoding="utf-8").strip() or "0")
+            if prev_pid > 0 and prev_pid != os.getpid():
+                os.kill(prev_pid, 0)
+                still_alive = True
+        except (OSError, ValueError):
+            still_alive = False
+        if not still_alive:
+            try:
+                manifest_path.replace(tv_dir / "manifest.disabled.json")
+            except OSError:
+                pass
+            try:
+                pending_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            TERMINAL_VELOCITY_ROLLED_BACK = True
+            return
 
     patch_pkg = tv_dir / "freedive"
     if not patch_pkg.is_dir():
         return
 
-    try:
-        pending_path.write_text(str(os.getpid()), encoding="utf-8")
-    except OSError:
-        return
+    if not pending_path.exists():
+        try:
+            pending_path.write_text(str(os.getpid()), encoding="utf-8")
+        except OSError:
+            return
 
     pkg_str = str(patch_pkg)
     if pkg_str not in __path__:

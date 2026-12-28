@@ -71,7 +71,7 @@ STT_ENGINE_CHOICES = (
     "whisper_small_en",
     "hex_local",
 )
-DEFAULT_STT_ENGINE = "auto"
+DEFAULT_STT_ENGINE = "parakeet_v2"
 
 ENGINE_SPECS: dict[str, dict[str, object]] = {
     "moonshine_v2": {

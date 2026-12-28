@@ -8,7 +8,7 @@ resolver = "3"
 members = ["desktop", "protocol", "core", "linux", "brain/pycompat", "brain/gate", "brain/lines", "brain/local"]
 
 [workspace.package]
-version = "5.15.5"
+version = "5.15.10"
 edition = "2024"
 rust-version = "1.85"
 license = "AGPL-3.0-only"

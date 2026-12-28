@@ -172,6 +172,11 @@ fn page_header(ui: &mut egui::Ui, tab: Tab) {
             "Saved items",
             "Find notes, captures and files in your saved spaces.",
         ),
+        Tab::Reports => (
+            "DIRECT FEEDBACK",
+            "Reports & replies",
+            "Send private bug reports straight to the maintainer and read replies here.",
+        ),
         Tab::Settings => (
             "PREFERENCES",
             "Settings",
@@ -249,6 +254,7 @@ impl Appearance {
 
     fn with_defaults() -> Self {
         Self {
+            enabled: true,
             icon_pack: icons::DEFAULT_PACK_ID.to_owned(),
             cursor_pack: cursors::DEFAULT_CURSOR_ID.to_owned(),
             custom_bg: [10, 14, 24],
@@ -267,6 +273,9 @@ impl Appearance {
     }
 
     fn load_from(path: &Path) -> Self {
+        if !path.is_file() {
+            return Self::with_defaults();
+        }
         let text = std::fs::read_to_string(path).unwrap_or_default();
         let value: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
         let custom_themes: Vec<themes::CustomTheme> = value["custom_themes"]
@@ -573,7 +582,7 @@ impl Dashboard {
                     };
                     ui.add(egui::Label::new(RichText::new(active_summary).size(11.0).color(dim())).truncate());
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(RichText::new("v5.15.5").size(10.0).color(dim()));
+                        ui.label(RichText::new("v5.15.10").size(10.0).color(dim()));
                         if self.session.is_some() {
                             if ui
                                 .add_enabled(!self.stopping, egui::Button::new("Stop session"))
@@ -598,7 +607,7 @@ impl Dashboard {
             .frame(egui::Frame::new().fill(background()).inner_margin(egui::Margin::symmetric(14, 8)))
             .show(ctx, |ui| {
                 apply_style(ui);
-                let width = ui.available_width().min(860.0);
+                let width = ui.available_width().min(980.0);
                 let inset = ((ui.available_width() - width) / 2.0).max(0.0);
                 ui.horizontal(|ui| {
                     ui.add_space(inset);
@@ -648,6 +657,7 @@ impl Dashboard {
                                     Tab::Dashboard => self.lunar_home(ui),
                                     Tab::Lunar => self.lunar_preview(ui),
                                     Tab::Saved => self.saved_tab(ui),
+                                    Tab::Reports => self.lunar_reports(ui),
                                     tab => {
                                         if self.session.is_some() {
                                             panel().inner_margin(12).show(ui, |ui| {
@@ -756,9 +766,7 @@ impl Dashboard {
                                 .add(egui::Button::new(RichText::new("Report issue").size(12.0).color(ink())))
                                 .clicked()
                             {
-                                self.lunar.settings_section = 2;
-                                self.lunar.settings_system_open = true;
-                                self.select_tab(Tab::Settings);
+                                self.select_tab(Tab::Reports);
                             }
                         });
                     } else {
@@ -2306,67 +2314,239 @@ impl Dashboard {
                             ui.label(RichText::new("Health report ready").size(11.5).color(accent()));
                         }
                     });
-                    ui.add_space(12.0);
-                    eyebrow(ui, "REPORT AN ISSUE");
-                    ui.label(
-                        RichText::new("Send a bug report directly to the maintainer — no account needed.")
-                            .size(11.5)
-                            .color(dim()),
-                    );
-                    ui.add_space(4.0);
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.report.title)
-                            .hint_text("Short summary (optional)")
-                            .desired_width(f32::INFINITY),
-                    );
-                    ui.add_space(4.0);
-                    ui.add(
-                        egui::TextEdit::multiline(&mut self.report.description)
-                            .hint_text("What happened? What did you say or click?")
-                            .desired_rows(3)
-                            .desired_width(f32::INFINITY),
-                    );
-                    ui.add_space(4.0);
-                    ui.horizontal_wrapped(|ui| {
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.report.screenshot_path)
-                                .hint_text("Optional screenshot (.png / .jpg)")
-                                .desired_width(240.0),
-                        );
+                });
+            },
+        );
+    }
+
+    fn lunar_reports(&mut self, ui: &mut egui::Ui) {
+        let idle = self.workers.is_empty();
+        let total = self.report.items.len();
+        let replied_count = self.report.items.iter().filter(|r| !r.replies.is_empty()).count();
+
+        // Clean 2-pill switcher matching Home's Overview | Manage modules style
+        ui.horizontal_wrapped(|ui| {
+            let new_sel = self.report.subtab == 0;
+            if ui
+                .add(
+                    egui::Button::new(
+                        RichText::new("New report")
+                            .size(13.0)
+                            .color(if new_sel { ink() } else { dim() }),
+                    )
+                    .fill(if new_sel { tint() } else { Color32::TRANSPARENT })
+                    .stroke(egui::Stroke::new(1.0_f32, if new_sel { accent() } else { line() }))
+                    .corner_radius(10)
+                    .min_size(Vec2::new(112.0, 32.0)),
+                )
+                .clicked()
+            {
+                self.report.subtab = 0;
+            }
+            let list_sel = self.report.subtab == 1;
+            let list_lbl = if replied_count > 0 {
+                format!("My reports ({total} · {replied_count} replied)")
+            } else if total > 0 {
+                format!("My reports ({total})")
+            } else {
+                "My reports".into()
+            };
+            if ui
+                .add(
+                    egui::Button::new(
+                        RichText::new(list_lbl)
+                            .size(13.0)
+                            .color(if list_sel { ink() } else { dim() }),
+                    )
+                    .fill(if list_sel { tint() } else { Color32::TRANSPARENT })
+                    .stroke(egui::Stroke::new(1.0_f32, if list_sel { accent() } else { line() }))
+                    .corner_radius(10)
+                    .min_size(Vec2::new(124.0, 32.0)),
+                )
+                .clicked()
+            {
+                self.report.subtab = 1;
+            }
+        });
+        ui.add_space(12.0);
+
+        if self.report.subtab == 0 {
+            panel().corner_radius(14).inner_margin(22).show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = 10.0;
+                eyebrow(ui, "TOPIC");
+                ui.horizontal_wrapped(|ui| {
+                    for cat in ["Bug / Crash", "Voice / Mic", "Local AI", "UI / Visual", "Idea"] {
+                        let active = self.report.category == cat;
                         if ui
-                            .add_enabled(
-                                idle && !self.report.sending,
-                                egui::Button::new(RichText::new("Attach image…").size(11.5)),
+                            .add(
+                                egui::Button::new(
+                                    RichText::new(cat)
+                                        .size(12.0)
+                                        .color(if active { ink() } else { dim() }),
+                                )
+                                .fill(if active { tint() } else { Color32::TRANSPARENT })
+                                .stroke(egui::Stroke::new(1.0_f32, if active { accent() } else { line() }))
+                                .corner_radius(16)
+                                .min_size(Vec2::new(0.0, 28.0)),
                             )
                             .clicked()
                         {
-                            self.request("report_pick_screenshot");
+                            self.report.category = if active { String::new() } else { cat.into() };
                         }
-                        if !self.report.screenshot_path.is_empty()
-                            && ui.add(egui::Button::new(RichText::new("Clear").size(11.5))).clicked()
+                    }
+                });
+
+                ui.add_space(2.0);
+                eyebrow(ui, "SUMMARY");
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.report.title)
+                        .hint_text("One-line title (optional)")
+                        .margin(egui::Margin::symmetric(12, 9))
+                        .desired_width(f32::INFINITY),
+                );
+
+                eyebrow(ui, "DETAILS");
+                ui.add(
+                    egui::TextEdit::multiline(&mut self.report.description)
+                        .hint_text("Tell us what happened, what you said or clicked, and what you expected…")
+                        .margin(egui::Margin::symmetric(12, 10))
+                        .desired_rows(5)
+                        .desired_width(f32::INFINITY),
+                );
+
+                // Clean screenshot attachment pill (no raw path box)
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .add_enabled(
+                            idle && !self.report.sending,
+                            egui::Button::new(RichText::new("+ Attach screenshot").size(12.0).color(ink()))
+                                .corner_radius(10)
+                                .min_size(Vec2::new(0.0, 30.0)),
+                        )
+                        .clicked()
+                    {
+                        self.request("report_pick_screenshot");
+                    }
+                    if !self.report.screenshot_path.is_empty() {
+                        let fname = std::path::Path::new(&self.report.screenshot_path)
+                            .file_name()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("screenshot");
+                        ui.label(RichText::new(format!("Attached: {fname}")).size(12.0).color(accent()));
+                        if ui
+                            .add(egui::Button::new(RichText::new("Remove").size(11.5).color(dim())).corner_radius(8))
+                            .clicked()
                         {
                             self.report.screenshot_path.clear();
                         }
-                    });
-                    ui.checkbox(&mut self.report.include_diag, "Attach redacted diagnostics & recent logs");
-                    ui.add_space(4.0);
-                    ui.horizontal_wrapped(|ui| {
+                    } else {
+                        ui.label(RichText::new("Optional · PNG or JPG").size(11.5).color(dim()));
+                    }
+                });
+
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.checkbox(&mut self.report.include_diag, "Include redacted system diagnostics & logs");
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let lbl = if self.report.sending { "Sending…" } else { "Send report" };
                         if ui
                             .add_enabled(
-                                idle && !self.report.sending,
-                                egui::Button::new(RichText::new("Send report").size(11.5).color(accent())),
+                                idle && !self.report.sending && !self.report.description.trim().is_empty(),
+                                button(lbl),
                             )
                             .clicked()
                         {
                             self.submit_issue_report();
                         }
-                        if !self.report.status_msg.is_empty() {
-                            ui.label(RichText::new(&self.report.status_msg).size(11.5).color(accent()));
+                    });
+                });
+                if !self.report.status_msg.is_empty() {
+                    ui.label(RichText::new(&self.report.status_msg).size(12.0).color(accent()));
+                }
+            });
+        } else {
+            panel().corner_radius(14).inner_margin(22).show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    eyebrow(ui, "SUBMITTED REPORTS & REPLIES");
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let lbl = if self.report.refreshing {
+                            "Checking…"
+                        } else {
+                            "Check for replies"
+                        };
+                        if ui
+                            .add_enabled(
+                                idle && !self.report.refreshing,
+                                egui::Button::new(RichText::new(lbl).size(12.0).color(accent()))
+                                    .corner_radius(10)
+                                    .min_size(Vec2::new(0.0, 30.0)),
+                            )
+                            .clicked()
+                        {
+                            self.report.refreshing = true;
+                            self.report.status_msg = "Checking for replies…".into();
+                            self.request("report_refresh_replies");
                         }
                     });
                 });
-            },
-        );
+                if !self.report.status_msg.is_empty() {
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(&self.report.status_msg).size(12.0).color(accent()));
+                }
+                ui.add_space(8.0);
+                if self.report.items.is_empty() {
+                    ui.label(
+                        RichText::new("No reports sent from this PC yet. Submit one under New report and replies will appear here.")
+                            .size(12.5)
+                            .color(dim()),
+                    );
+                } else {
+                    for entry in &self.report.items {
+                        panel()
+                            .corner_radius(12)
+                            .inner_margin(14)
+                            .stroke(egui::Stroke::new(1.0_f32, line()))
+                            .show(ui, |ui| {
+                                ui.set_min_width(ui.available_width());
+                                ui.horizontal_wrapped(|ui| {
+                                    let heading = if entry.title.is_empty() { "Bug report" } else { &entry.title };
+                                    ui.label(RichText::new(heading).size(13.5).strong().color(ink()));
+                                    ui.label(
+                                        RichText::new(format!("· {} · #{}", entry.status.to_uppercase(), entry.id))
+                                            .size(11.0)
+                                            .color(if entry.replies.is_empty() { dim() } else { accent() }),
+                                    );
+                                });
+                                if !entry.description.is_empty() {
+                                    ui.add_space(4.0);
+                                    ui.label(RichText::new(&entry.description).size(12.5).color(dim()));
+                                }
+                                for rep in &entry.replies {
+                                    ui.add_space(8.0);
+                                    panel()
+                                        .corner_radius(10)
+                                        .inner_margin(12)
+                                        .stroke(egui::Stroke::new(1.0_f32, accent()))
+                                        .show(ui, |ui| {
+                                            ui.set_min_width(ui.available_width());
+                                            ui.label(
+                                                RichText::new("MAINTAINER REPLY")
+                                                    .size(10.0)
+                                                    .strong()
+                                                    .color(accent()),
+                                            );
+                                            ui.add_space(2.0);
+                                            ui.label(RichText::new(&rep.message).size(12.5).color(ink()));
+                                        });
+                                }
+                            });
+                        ui.add_space(8.0);
+                    }
+                }
+            });
+        }
     }
 
     pub(super) fn lunar_colour_themes(&mut self, ui: &mut egui::Ui) {
@@ -2602,21 +2782,37 @@ impl Dashboard {
     }
 
     fn lunar_navigation(&mut self, ui: &mut egui::Ui, _vertical: bool) {
-        let columns = if ui.available_width() >= 720.0 { 6 } else { 3 };
+        let columns = if ui.available_width() >= 760.0 { NAV_TABS.len() } else { 4 };
         for row in NAV_TABS.chunks(columns) {
-            ui.columns(columns, |cols| {
+            ui.columns(row.len(), |cols| {
                 for (ui, &(tab, _)) in cols.iter_mut().zip(row) {
                     let label = match tab {
-                        Tab::Dashboard => "Home", Tab::Models => "Models", Tab::Voice => "Voice",
-                        Tab::Saved => "Saved", Tab::Settings => "Settings", Tab::Lunar => "Appearance",
+                        Tab::Dashboard => "Home",
+                        Tab::Models => "Models",
+                        Tab::Voice => "Voice",
+                        Tab::Saved => "Saved",
+                        Tab::Reports => "Reports",
+                        Tab::Settings => "Settings",
+                        Tab::Lunar => "Appearance",
                     };
                     let selected = self.page == tab;
-                    let icon = egui::Image::new((self.icon_id(icon_for_tab(tab)), Vec2::splat(20.0)));
-                    if ui.add(egui::Button::image_and_text(icon, RichText::new(label).size(13.0)
-                        .color(if selected { ink() } else { dim() }))
-                        .fill(if selected { tint() } else { Color32::TRANSPARENT })
-                        .stroke(egui::Stroke::NONE).corner_radius(14)
-                        .min_size(Vec2::new(ui.available_width(), 44.0))).clicked() {
+                    let icon = egui::Image::new((self.icon_id(icon_for_tab(tab)), Vec2::splat(18.0)));
+                    if ui
+                        .add(
+                            egui::Button::image_and_text(
+                                icon,
+                                RichText::new(label)
+                                    .size(12.5)
+                                    .color(if selected { ink() } else { dim() }),
+                            )
+                            .wrap_mode(egui::TextWrapMode::Extend)
+                            .fill(if selected { tint() } else { Color32::TRANSPARENT })
+                            .stroke(egui::Stroke::NONE)
+                            .corner_radius(14)
+                            .min_size(Vec2::new(ui.available_width(), 42.0)),
+                        )
+                        .clicked()
+                    {
                         self.select_tab(tab);
                     }
                 }
@@ -3564,6 +3760,7 @@ pub(super) fn capture_preview() {
                 Ok("models") => Tab::Models,
                 Ok("voice") => Tab::Voice,
                 Ok("saved") => Tab::Saved,
+                Ok("reports") => Tab::Reports,
                 Ok("settings") => Tab::Settings,
                 Ok("appearance") => Tab::Lunar,
                 _ => Tab::Dashboard,
@@ -3975,6 +4172,7 @@ mod tests {
                 Tab::Models,
                 Tab::Voice,
                 Tab::Saved,
+                Tab::Reports,
                 Tab::Settings,
                 Tab::Lunar,
             ] {
@@ -4385,6 +4583,7 @@ mod tests {
             Tab::Models,
             Tab::Voice,
             Tab::Saved,
+            Tab::Reports,
             Tab::Settings,
             Tab::Lunar,
         ];
@@ -4410,6 +4609,7 @@ mod tests {
                                     Tab::Models => app.providers(ui),
                                     Tab::Voice => app.audio(ui),
                                     Tab::Saved => app.saved_tab(ui),
+                                    Tab::Reports => app.reports_tab(ui),
                                     Tab::Settings => app.settings_tab(ui),
                                     Tab::Lunar => app.lunar_preview(ui),
                                 });

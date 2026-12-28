@@ -28,7 +28,7 @@ const TEXT_MAIN: Color32 = Color32::from_rgb(226, 236, 245);
 const MUTED: Color32 = Color32::from_rgb(142, 163, 184);
 const OK_MINT: Color32 = Color32::from_rgb(111, 214, 168);
 const ERR_SOFT: Color32 = Color32::from_rgb(232, 139, 139);
-const VERSION_TAG: &str = "v5.15.5 · noob da";
+const VERSION_TAG: &str = "v5.15.10 · noob da";
 const SPLASH_SECS: f32 = 10.0;
 
 const SPLASH_LOGO_RGBA: &[u8] = include_bytes!("../../../assets/theme/raw/splash_logo_256.rgba");
@@ -83,6 +83,7 @@ fn icon_for_tab(tab: Tab) -> icons::IconKind {
         Tab::Models => icons::IconKind::Models,
         Tab::Voice => icons::IconKind::Voice,
         Tab::Saved => icons::IconKind::Saved,
+        Tab::Reports => icons::IconKind::Doc,
         Tab::Settings => icons::IconKind::Settings,
         Tab::Lunar => icons::IconKind::Live,
     }
@@ -94,6 +95,7 @@ enum Tab {
     Models,
     Voice,
     Saved,
+    Reports,
     Settings,
     Lunar,
 }
@@ -602,27 +604,80 @@ struct UpdateState {
     progress_label: String,
 }
 
+#[derive(Clone, Debug, Default)]
+struct ReportReply {
+    message: String,
+}
+
+#[derive(Clone, Debug, Default)]
+struct ReportEntry {
+    id: String,
+    title: String,
+    description: String,
+    status: String,
+    replies: Vec<ReportReply>,
+}
+
 #[derive(Clone, Debug)]
 struct ReportState {
+    subtab: usize,
+    category: String,
     title: String,
     description: String,
     screenshot_path: String,
     include_diag: bool,
     sending: bool,
+    refreshing: bool,
     status_msg: String,
+    items: Vec<ReportEntry>,
 }
 
 impl Default for ReportState {
     fn default() -> Self {
         Self {
+            subtab: 0,
+            category: String::new(),
             title: String::new(),
             description: String::new(),
             screenshot_path: String::new(),
             include_diag: true,
             sending: false,
+            refreshing: false,
             status_msg: String::new(),
+            items: Vec::new(),
         }
     }
+}
+
+fn parse_report_entries(val: Option<&Value>) -> Option<Vec<ReportEntry>> {
+    let arr = val?.as_array()?;
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        let Some(obj) = item.as_object() else { continue };
+        let replies = obj
+            .get("replies")
+            .and_then(Value::as_array)
+            .map(|r_arr| {
+                r_arr
+                    .iter()
+                    .filter_map(|r| {
+                        let ro = r.as_object()?;
+                        Some(ReportReply {
+                            message: ro.get("message").and_then(Value::as_str).unwrap_or("").into(),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        out.push(ReportEntry {
+            id: obj.get("id").and_then(Value::as_str).unwrap_or("").into(),
+            title: obj.get("title").and_then(Value::as_str).unwrap_or("").into(),
+            description: obj.get("description").and_then(Value::as_str).unwrap_or("").into(),
+            status: obj.get("status").and_then(Value::as_str).unwrap_or("open").into(),
+            replies,
+        });
+    }
+    Some(out)
 }
 
 struct Dashboard {
@@ -821,7 +876,7 @@ impl Dashboard {
             cursor: true,
             include_overlay_in_screenshots: true,
             hud_position: "top-center".into(),
-            stt_engine: "auto".into(),
+            stt_engine: "parakeet_v2".into(),
             stt_cleanup: true,
             stt_vocab: String::new(),
             hex_installed: false,
@@ -859,12 +914,12 @@ impl Dashboard {
             mod_ui_tars: false,
             diagnostics_text: String::new(),
             updater: UpdateState {
-                current_version: "5.15.5".into(),
+                current_version: "5.15.10".into(),
                 tv_series: "terminal_velocity-v5.15".into(),
                 install_mode: "source".into(),
                 install_label: "Local build".into(),
                 releases_url: "https://github.com/nng-tsp/FreeDive/releases".into(),
-                message: "Running FreeDive v5.15.5".into(),
+                message: "Running FreeDive v5.15.10".into(),
                 ..Default::default()
             },
             report: ReportState::default(),
@@ -1711,6 +1766,18 @@ impl Dashboard {
                     self.hex_install_hint = hint.into();
                 }
             }
+            if let Some(items) = parse_report_entries(ev.get("my_reports")) {
+                self.report.items = items;
+            }
+            if let Some(rr) = ev.get("report_replies").and_then(Value::as_object) {
+                self.report.refreshing = false;
+                if let Some(items) = parse_report_entries(rr.get("reports")) {
+                    self.report.items = items;
+                }
+                if let Some(msg) = rr.get("message").and_then(Value::as_str) {
+                    self.report.status_msg = msg.into();
+                }
+            }
             if let Some(sp) = ev.get("report_screenshot").and_then(Value::as_str)
                 && !sp.is_empty()
             {
@@ -1718,13 +1785,18 @@ impl Dashboard {
             }
             if let Some(rr) = ev.get("report_result").and_then(Value::as_object) {
                 self.report.sending = false;
+                if let Some(items) = parse_report_entries(rr.get("reports")) {
+                    self.report.items = items;
+                }
                 if let Some(msg) = rr.get("message").and_then(Value::as_str) {
                     self.report.status_msg = msg.into();
                 }
                 if rr.get("sent").and_then(Value::as_bool).unwrap_or(false) {
+                    self.report.category.clear();
                     self.report.title.clear();
                     self.report.description.clear();
                     self.report.screenshot_path.clear();
+                    self.report.subtab = 1;
                 }
             }
             if let Some(up) = ev.get("update_progress").and_then(Value::as_object) {
@@ -4050,11 +4122,19 @@ impl Dashboard {
             recent_logs.push_str(line);
             recent_logs.push('\n');
         }
+        let raw_title = self.report.title.trim();
+        let full_title = if !self.report.category.is_empty() && !raw_title.is_empty() {
+            format!("[{}] {}", self.report.category, raw_title)
+        } else if !self.report.category.is_empty() {
+            format!("[{}]", self.report.category)
+        } else {
+            raw_title.to_owned()
+        };
         let req = json!({
             "action": "report_submit",
             "provider": self.provider,
             "model": self.model.trim(),
-            "report_title": self.report.title.trim(),
+            "report_title": full_title,
             "report_description": self.report.description.trim(),
             "report_screenshot": self.report.screenshot_path.trim(),
             "report_include_diag": self.report.include_diag,
@@ -4087,6 +4167,169 @@ impl Dashboard {
             return;
         }
         self.status = "Update installed — please close and reopen FreeDive.".into();
+    }
+
+    fn reports_tab(&mut self, ui: &mut egui::Ui) {
+        let idle = self.workers.is_empty();
+        card(ui, |ui| {
+            section_header(
+                ui,
+                "SEND A REPORT",
+                "Direct private bug reports (no account needed)",
+                "Describe what went wrong, optionally attach a screenshot, and send it straight to the FreeDive maintainer. Replies appear right below.",
+            );
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("Topic").size(12.0).color(lunar::color(MUTED)));
+                for cat in ["Bug / Crash", "Voice / Mic", "Local AI", "UI / Visual", "Idea"] {
+                    let active = self.report.category == cat;
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new(cat)
+                                    .size(11.5)
+                                    .color(if active { lunar::color(TEXT_MAIN) } else { lunar::color(MUTED) }),
+                            )
+                            .fill(if active { lunar::color(SKY_TINT) } else { lunar::color(SUBCARD) })
+                            .stroke(egui::Stroke::new(
+                                1.0_f32,
+                                if active { lunar::color(SKY) } else { lunar::color(BORDER) },
+                            ))
+                            .corner_radius(14),
+                        )
+                        .clicked()
+                    {
+                        self.report.category = if active { String::new() } else { cat.into() };
+                    }
+                }
+            });
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Summary").size(12.0).color(lunar::color(MUTED)));
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.report.title)
+                        .hint_text("Short title (optional)")
+                        .desired_width(360.0),
+                );
+            });
+            ui.add_space(4.0);
+            ui.add(
+                egui::TextEdit::multiline(&mut self.report.description)
+                    .hint_text("What happened? What did you say or click?")
+                    .desired_rows(4)
+                    .desired_width(f32::INFINITY),
+            );
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                if ui.add_enabled(idle && !self.report.sending, secondary_btn("+ Attach screenshot")).clicked() {
+                    self.request("report_pick_screenshot");
+                }
+                if !self.report.screenshot_path.is_empty() {
+                    let fname = std::path::Path::new(&self.report.screenshot_path)
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("screenshot");
+                    ui.label(RichText::new(format!("Attached: {fname}")).size(12.0).color(lunar::color(SKY_SOFT)));
+                    if ui.add(secondary_btn("Remove")).clicked() {
+                        self.report.screenshot_path.clear();
+                    }
+                } else {
+                    ui.label(RichText::new("Optional · PNG or JPG").size(11.5).color(lunar::color(MUTED)));
+                }
+            });
+            ui.checkbox(&mut self.report.include_diag, "Attach redacted system diagnostics & recent logs");
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                if ui.add_enabled(idle && !self.report.sending, primary("Send report")).clicked() {
+                    self.submit_issue_report();
+                }
+                if !self.report.status_msg.is_empty() {
+                    ui.label(RichText::new(&self.report.status_msg).size(12.0).color(lunar::color(SKY_SOFT)));
+                }
+            });
+        });
+
+        card(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                section_header(
+                    ui,
+                    "MY REPORTS & REPLIES",
+                    "Track maintainer replies",
+                    "Every report you submit from this PC is tracked privately here — click Check for replies anytime.",
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
+                    if ui
+                        .add_enabled(idle && !self.report.refreshing, secondary_btn("Check for replies"))
+                        .clicked()
+                    {
+                        self.report.refreshing = true;
+                        self.report.status_msg = "Checking for replies…".into();
+                        self.request("report_refresh_replies");
+                    }
+                });
+            });
+            ui.add_space(6.0);
+            if self.report.items.is_empty() {
+                ui.label(
+                    RichText::new("No reports sent from this PC yet.")
+                        .size(12.5)
+                        .color(lunar::color(MUTED)),
+                );
+            } else {
+                for entry in &self.report.items {
+                    egui::Frame::new()
+                        .fill(lunar::color(SUBCARD))
+                        .stroke(egui::Stroke::new(1.0_f32, lunar::color(BORDER)))
+                        .corner_radius(8)
+                        .inner_margin(10)
+                        .show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.horizontal_wrapped(|ui| {
+                                let heading = if entry.title.is_empty() { "Bug report" } else { &entry.title };
+                                ui.label(RichText::new(heading).size(13.5).strong().color(lunar::color(TEXT_MAIN)));
+                                status_pill(
+                                    ui,
+                                    &entry.status.to_uppercase(),
+                                    if entry.replies.is_empty() {
+                                        lunar::color(MUTED)
+                                    } else {
+                                        lunar::color(OK_MINT)
+                                    },
+                                    lunar::color(PANEL),
+                                );
+                                ui.label(
+                                    RichText::new(format!("#{}", entry.id))
+                                        .size(11.0)
+                                        .monospace()
+                                        .color(lunar::color(MUTED)),
+                                );
+                            });
+                            if !entry.description.is_empty() {
+                                ui.label(RichText::new(&entry.description).size(12.0).color(lunar::color(MUTED)));
+                            }
+                            for rep in &entry.replies {
+                                ui.add_space(4.0);
+                                egui::Frame::new()
+                                    .fill(lunar::color(PANEL))
+                                    .stroke(egui::Stroke::new(1.0_f32, lunar::color(SKY)))
+                                    .corner_radius(6)
+                                    .inner_margin(8)
+                                    .show(ui, |ui| {
+                                        ui.set_min_width(ui.available_width());
+                                        ui.label(
+                                            RichText::new("Maintainer reply")
+                                                .size(11.0)
+                                                .strong()
+                                                .color(lunar::color(SKY_SOFT)),
+                                        );
+                                        ui.label(RichText::new(&rep.message).size(12.5).color(lunar::color(TEXT_MAIN)));
+                                    });
+                            }
+                        });
+                    ui.add_space(6.0);
+                }
+            }
+        });
     }
 
     fn settings_tab(&mut self, ui: &mut egui::Ui) {
@@ -4307,58 +4550,6 @@ impl Dashboard {
                     && ui.add(primary("Restart FreeDive")).clicked()
                 {
                     self.restart_self();
-                }
-            });
-        });
-
-        card(ui, |ui| {
-            section_header(
-                ui,
-                "REPORT AN ISSUE",
-                "Send feedback directly to the maintainer",
-                "No account needed — describe the bug, optionally attach a screenshot, and send it straight to the maintainer's inbox.",
-            );
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Summary").size(12.0).color(lunar::color(MUTED)));
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.report.title)
-                        .hint_text("Short title (optional)")
-                        .desired_width(320.0),
-                );
-            });
-            ui.add_space(4.0);
-            ui.add(
-                egui::TextEdit::multiline(&mut self.report.description)
-                    .hint_text("What happened? What did you say or click?")
-                    .desired_rows(3)
-                    .desired_width(f32::INFINITY),
-            );
-            ui.add_space(4.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.report.screenshot_path)
-                        .hint_text("Optional screenshot path (.png / .jpg)")
-                        .desired_width(280.0),
-                );
-                if ui.add_enabled(idle && !self.report.sending, secondary_btn("Attach screenshot…")).clicked() {
-                    self.request("report_pick_screenshot");
-                }
-                if !self.report.screenshot_path.is_empty() && ui.add(secondary_btn("Clear")).clicked() {
-                    self.report.screenshot_path.clear();
-                }
-            });
-            ui.checkbox(&mut self.report.include_diag, "Attach redacted system diagnostics & recent logs");
-            ui.add_space(4.0);
-            ui.horizontal_wrapped(|ui| {
-                if ui
-                    .add_enabled(idle && !self.report.sending, primary("Send report"))
-                    .clicked()
-                {
-                    self.submit_issue_report();
-                }
-                if !self.report.status_msg.is_empty() {
-                    ui.label(RichText::new(&self.report.status_msg).size(12.0).color(lunar::color(SKY_SOFT)));
                 }
             });
         });
@@ -5578,6 +5769,7 @@ const NAV_TABS: &[(Tab, &str)] = &[
     (Tab::Models, "Models & keys"),
     (Tab::Voice, "Voice & input"),
     (Tab::Saved, "Saved"),
+    (Tab::Reports, "Reports"),
     (Tab::Settings, "Settings"),
     (Tab::Lunar, "Appearance"),
 ];
@@ -6087,6 +6279,7 @@ impl eframe::App for Dashboard {
                     Tab::Models => "Models & keys",
                     Tab::Voice => "Voice & input",
                     Tab::Saved => "Saved",
+                    Tab::Reports => "Reports",
                     Tab::Settings => "Settings",
                     Tab::Lunar => "Appearance",
                 };
@@ -6144,6 +6337,7 @@ impl eframe::App for Dashboard {
                     Tab::Lunar => self.lunar_preview(ui),
                     Tab::Dashboard => self.controls(ui),
                     Tab::Saved => self.saved_tab(ui),
+                    Tab::Reports => self.reports_tab(ui),
                     Tab::Models | Tab::Voice | Tab::Settings => {
                         if self.session.is_some() {
                             ui.colored_label(lunar::color(MUTED), "Stop voice control to change settings.");

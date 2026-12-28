@@ -43,7 +43,7 @@ CLOUD_CATALOG_VENDORS = {
 HUD_POSITIONS = ("top-left", "top-center", "top-right", "bottom-left", "bottom-center", "bottom-right")
 DEFAULT_HUD_POSITION = "top-center"
 STT_ENGINES = ("auto", "parakeet_v3", "parakeet_v2", "sensevoice", "moonshine_v2", "whisper_small_en", "hex_local")
-DEFAULT_STT_ENGINE = "auto"
+DEFAULT_STT_ENGINE = "parakeet_v2"
 DEFAULT_TTS_VOICE = "af_heart"
 DEFAULT_TTS_SPEED = 1.05
 MODULE_DEFAULTS = {
@@ -1362,7 +1362,7 @@ def build_diagnostics() -> dict:
     cached_engines = {e: sherpa_local.engine_cached(e) for e in sherpa_local.ENGINE_SPECS}
     primary, secondary = sherpa_local.resolve_auto_engines()
     payload = {
-        "app": "FreeDive v5.15.5 · noob da",
+        "app": "FreeDive v5.15.10 · noob da",
         "os": f"{platform.system()} {platform.release()} ({platform.machine()})",
         "python": platform.python_version(),
         "ram_gib": round(sherpa_local._system_ram_gib(), 2),
@@ -1433,6 +1433,8 @@ def _ensure_embedded_local_running(req: dict) -> None:
 
 
 def main():
+    from . import mark_terminal_velocity_healthy
+    mark_terminal_velocity_healthy()
     req = json.loads(sys.stdin.readline())
     action = req["action"]
     if action.startswith("saved_"):
@@ -1498,6 +1500,14 @@ def main():
         except reporter.ReportError as exc:
             emit(report_result={"sent": False, "message": str(exc)}, error=str(exc))
         return
+    if action == "report_refresh_replies":
+        from . import reporter
+        try:
+            res = reporter.refresh_replies()
+            emit(report_replies=res, status=res.get("message") or "Replies refreshed")
+        except reporter.ReportError as exc:
+            emit(error=str(exc))
+        return
     if action == "update_check":
         from . import updater
         try:
@@ -1549,7 +1559,7 @@ def main():
         if "?" in req["url"] or "#" in req["url"]:
             raise UserError("Unexpected query string")
     if action == "init":
-        from . import mark_terminal_velocity_healthy, updater
+        from . import mark_terminal_velocity_healthy, reporter, updater
         mark_terminal_velocity_healthy()
         cfg = load_config()
         saved = load_desktop_prefs()
@@ -1568,6 +1578,7 @@ def main():
              smart_turn_status=turn_local.status(),
              aec_status=aec_local.status(),
              update_status=updater.local_status(),
+             my_reports=reporter.list_my_reports(),
              codex_status=codex_state,
              provider_statuses=all_provider_statuses(cfg),
              devices=list(devices()))

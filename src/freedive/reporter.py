@@ -35,6 +35,7 @@ DEFAULT_REPORT_URL = "https://freedive-reports.2bgz-nng.workers.dev/report"
 MAX_SCREENSHOT_BYTES = 2 * 1024 * 1024  # 2 MiB max encoded image
 MAX_DIAGNOSTICS_CHARS = 16_000
 LOCAL_OUTBOX_DIR = Path.home() / ".cache" / "freedive" / "reports"
+MY_REPORTS_PATH = Path.home() / ".config" / "freedive" / "my-reports.json"
 
 
 class ReportError(RuntimeError):
@@ -184,12 +185,132 @@ def submit_report(
             raise ReportError(f"Could not send report (saved locally at {local_copy}): {exc}") from None
 
         report_id = str(data.get("id") or "").strip()
+        reply_token = str(data.get("reply_token") or "").strip()
+        if report_id:
+            _record_submitted_report(
+                {
+                    "id": report_id,
+                    "reply_token": reply_token,
+                    "title": clean_title,
+                    "description": clean_desc,
+                    "created_at": payload["created_at"],
+                    "status": "open",
+                    "replies": [],
+                }
+            )
         return {
             "sent": True,
             "id": report_id,
             "saved_path": str(local_copy),
-            "message": f"Report sent directly to the FreeDive maintainer" + (f" (ID: {report_id})." if report_id else "."),
+            "reports": list_my_reports(),
+            "message": "Report sent directly to the FreeDive maintainer" + (f" (ID: {report_id})." if report_id else "."),
         }
     finally:
         if owns_client:
             http.close()
+
+
+def _load_raw_reports(path: Path | None = None) -> list[dict[str, Any]]:
+    p = path if path is not None else MY_REPORTS_PATH
+    if not p.is_file():
+        return []
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        return data if isinstance(data, list) else []
+    except (OSError, ValueError):
+        return []
+
+
+def _save_raw_reports(items: list[dict[str, Any]], path: Path | None = None) -> None:
+    p = path if path is not None else MY_REPORTS_PATH
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_suffix(".tmp")
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        json.dump(items[:50], fh, indent=2)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp, p)
+
+
+def _record_submitted_report(entry: dict[str, Any], path: Path | None = None) -> None:
+    items = _load_raw_reports(path)
+    items = [r for r in items if r.get("id") != entry.get("id")]
+    items.insert(0, entry)
+    _save_raw_reports(items, path)
+
+
+def list_my_reports(path: Path | None = None) -> list[dict[str, Any]]:
+    """Return user-safe list of submitted reports & cached replies (omits reply_token)."""
+    out: list[dict[str, Any]] = []
+    for r in _load_raw_reports(path):
+        out.append(
+            {
+                "id": str(r.get("id") or ""),
+                "title": str(r.get("title") or ""),
+                "description": str(r.get("description") or ""),
+                "created_at": str(r.get("created_at") or ""),
+                "status": str(r.get("status") or "open"),
+                "replies": list(r.get("replies") or []),
+            }
+        )
+    return out
+
+
+def refresh_replies(
+    *,
+    endpoint: str | None = None,
+    path: Path | None = None,
+    client: httpx.Client | None = None,
+) -> dict[str, Any]:
+    """Poll the relay for maintainer replies on all reports submitted from this PC."""
+    items = _load_raw_reports(path)
+    if not items:
+        return {"reports": [], "new_replies": 0, "message": "No submitted reports yet."}
+
+    base_url = (endpoint if endpoint is not None else report_endpoint()).strip().rstrip("/")
+    if not base_url:
+        return {"reports": list_my_reports(path), "new_replies": 0, "message": "Report server URL not configured."}
+    _validate_endpoint(base_url)
+
+    owns_client = client is None
+    http = client if client is not None else httpx.Client(
+        timeout=httpx.Timeout(15.0),
+        headers={"User-Agent": f"FreeDive-Reporter/{freedive.__version__}"},
+    )
+    new_replies = 0
+    changed = False
+    try:
+        for item in items:
+            rid = str(item.get("id") or "").strip()
+            tok = str(item.get("reply_token") or "").strip()
+            if not rid or not tok:
+                continue
+            try:
+                resp = http.get(f"{base_url}/{rid}", params={"token": tok})
+                if resp.status_code != 200:
+                    continue
+                data = resp.json()
+            except (httpx.HTTPError, ValueError):
+                continue
+            old_len = len(item.get("replies") or [])
+            replies = data.get("replies") if isinstance(data.get("replies"), list) else []
+            new_status = str(data.get("status") or item.get("status") or "open")
+            if len(replies) > old_len:
+                new_replies += len(replies) - old_len
+            if replies != (item.get("replies") or []) or new_status != item.get("status"):
+                item["replies"] = replies
+                item["status"] = new_status
+                changed = True
+        if changed:
+            _save_raw_reports(items, path)
+    finally:
+        if owns_client:
+            http.close()
+
+    msg = (
+        f"{new_replies} new repl{'y' if new_replies == 1 else 'ies'} received!"
+        if new_replies > 0
+        else "Checked — no new replies yet."
+    )
+    return {"reports": list_my_reports(path), "new_replies": new_replies, "message": msg}
