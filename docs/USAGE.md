@@ -188,13 +188,19 @@ Select **chatgpt** in **Models & keys** to use your installed Codex CLI. Click s
 
 ### Built-in Local Engine (`llama-server`)
 
-Open **Models & keys** and expand **Local model library** (Lunar UI) or scroll to **Built-in Local Engine** (Classic UI) to scan your CPU, RAM, and GPU, see compatibility badges for each vision model (`SmolVLM-500M`, `Gemma 3 4B/12B`, `Qwen2.5-VL-7B`, `UI-TARS-7B`, `Gemma 4 26B A4B`), download GGUF + `mmproj` weights, and start/stop a local loopback `llama-server` on demand with zero idle CPU or RAM usage when stopped.
+Open **Models & keys** and expand **Local model library** (Lunar UI) or scroll to **Built-in Local Engine** (Classic UI) to scan your CPU, RAM, and GPU, see compatibility badges for each vision model (`SmolVLM-500M`, `SmolVLM2 2.2B`, `Qwen2.5-VL 3B/7B`, `Gemma 3 4B/12B`, **Gemma 3 QAT 4B/12B/27B**, `UI-TARS-7B`, `Gemma 4 26B A4B`), download GGUF + `mmproj` weights, and start/stop a local loopback `llama-server` on demand with zero idle CPU or RAM usage when stopped.
+
+## Updates (`Terminal Velocity`) & Built-In Reports
+
+- **In-App Updates:** Open **Settings → 04 · Updates** (Lunar UI) or **Settings → Updates · Terminal Velocity** (Classic UI) and click **Check for updates**. Small Python fixes arrive as ~500 KB **Terminal Velocity** patches (SHA-256 verified with automatic crash-guard rollback); full releases offer 1-click AppImage self-updates or a copyable `sudo pacman -U` command for Arch / CachyOS.
+- **Built-In Reports:** Open the top-level **Reports** tab to send a bug report (with optional topic chip, screenshot, and auto-redacted diagnostics) directly to the maintainer — no GitHub or Discord account required. Check **My reports → Check for replies** to read maintainer replies right inside FreeDive.
+- **1–4 ms Background OCR Pre-Indexer:** Enabled automatically during active voice sessions (0% idle CPU on static screens); set `FREEDIVE_OCR_PREINDEX=0` to disable.
 
 ## Appearance & Custom Texture / Resource Packs
 
 Open **Appearance** in either Classic UI or Lunar UI:
 
-- **Interface** — Switch between **Classic UI** and **Lunar UI**, toggle **Reduce motion**, and preview the Lunar layout.
+- **Interface** — **Lunar UI** is enabled by default on fresh installs; switch between **Lunar UI** and **Classic UI**, toggle **Reduce motion**, and customize 60+ dark themes or create your own custom colour palette.
 - **Texture and Resource Packs** — Switch live between all 8 built-in icon packs (**Lunar Pixel Pack** is default) or import your own custom icon pack:
   - Click **Upload Image / ZIP** to choose a single sprite sheet (`.png`, `.jpg`, `.webp` in 7×2, 4×4, or 5×4 layout — light, dark, and transparent backgrounds are handled automatically) or a `.zip` archive of icons.
   - Click **Import Folder** to select a directory of PNG/JPG/WebP icons named `home`, `models`, `voice`, `saved`, `play`, `stop`, `ptt`, `mic`, `live`, `key`, `folder`, `doc`, `link`, `settings`.
