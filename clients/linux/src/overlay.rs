@@ -2888,6 +2888,361 @@ mod linux {
         }
     }
 
+    // ------------------------------------------------------------------ X11 / XWayland Fallback
+
+    fn x11_find_argb32_visual(screen: &x11rb::protocol::xproto::Screen) -> Option<u32> {
+        use x11rb::protocol::xproto::VisualClass;
+        for depth in &screen.allowed_depths {
+            if depth.depth == 32 {
+                for vis in &depth.visuals {
+                    if vis.class == VisualClass::TRUE_COLOR {
+                        return Some(vis.visual_id);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn x11_intern_atom(conn: &x11rb::rust_connection::RustConnection, name: &[u8]) -> Result<u32, String> {
+        use x11rb::protocol::xproto::ConnectionExt as _;
+        conn.intern_atom(false, name)
+            .map_err(|e| format!("x11 intern_atom: {e}"))?
+            .reply()
+            .map(|r| r.atom)
+            .map_err(|e| format!("x11 intern_atom reply: {e}"))
+    }
+
+    /// Set the XShape input region (`SO::SET`, `SK::INPUT = 2`) using raw X11
+    /// extension wire encoding so click-through works without an extra Cargo feature.
+    fn x11_set_shape_input_rects(
+        conn: &x11rb::rust_connection::RustConnection,
+        window: u32,
+        rects: &[(i16, i16, u16, u16)],
+    ) -> bool {
+        use std::io::IoSlice;
+        use x11rb::connection::RequestConnection as _;
+        use x11rb::protocol::xproto::ConnectionExt as _;
+
+        let Ok(cookie) = conn.query_extension(b"SHAPE") else {
+            return false;
+        };
+        let Ok(reply) = cookie.reply() else {
+            return false;
+        };
+        if !reply.present {
+            return false;
+        }
+        let length_words = 4u16.saturating_add((rects.len() as u16).saturating_mul(2));
+        let mut req = Vec::with_capacity((length_words as usize) * 4);
+        req.push(reply.major_opcode);
+        req.push(1); // ShapeRectangles minor opcode
+        req.extend_from_slice(&length_words.to_ne_bytes());
+        req.push(0); // SO::SET (ShapeSet)
+        req.push(2); // SK::INPUT (ShapeInput)
+        req.push(0); // ClipOrdering::UNSORTED
+        req.push(0); // pad
+        req.extend_from_slice(&window.to_ne_bytes());
+        req.extend_from_slice(&0i16.to_ne_bytes()); // x_offset
+        req.extend_from_slice(&0i16.to_ne_bytes()); // y_offset
+        for &(x, y, w, h) in rects {
+            req.extend_from_slice(&x.to_ne_bytes());
+            req.extend_from_slice(&y.to_ne_bytes());
+            req.extend_from_slice(&w.to_ne_bytes());
+            req.extend_from_slice(&h.to_ne_bytes());
+        }
+        let slices = [IoSlice::new(&req)];
+        conn.send_request_without_reply(&slices, Vec::new()).is_ok()
+    }
+
+    fn x11_put_image_strips(
+        conn: &x11rb::rust_connection::RustConnection,
+        drawable: u32,
+        gc: u32,
+        depth: u8,
+        width: u32,
+        height: u32,
+        pixels: &[u8],
+    ) -> Result<(), String> {
+        use x11rb::connection::RequestConnection as _;
+        use x11rb::protocol::xproto::{ConnectionExt as _, ImageFormat};
+
+        let row_bytes = (width as usize).saturating_mul(4);
+        if row_bytes == 0 || height == 0 {
+            return Ok(());
+        }
+        let max_req = conn.maximum_request_bytes().saturating_sub(64).max(row_bytes);
+        // Cap per-strip payload at 256 KiB (or max_req if smaller) for smooth flushing.
+        let strip_budget = max_req.min(256 * 1024).max(row_bytes);
+        let rows_per_strip = (strip_budget / row_bytes).max(1) as u32;
+
+        let mut y = 0u32;
+        while y < height {
+            let strip_h = rows_per_strip.min(height - y);
+            let start = (y as usize) * row_bytes;
+            let end = start + (strip_h as usize) * row_bytes;
+            conn.put_image(
+                ImageFormat::Z_PIXMAP,
+                drawable,
+                gc,
+                width as u16,
+                strip_h as u16,
+                0,
+                y as i16,
+                0,
+                depth,
+                &pixels[start..end],
+            )
+            .map_err(|e| format!("x11 overlay put_image: {e}"))?;
+            y += strip_h;
+        }
+        Ok(())
+    }
+
+    struct X11OverlayConn {
+        conn: x11rb::rust_connection::RustConnection,
+        window: u32,
+        gc: u32,
+        colormap: Option<u32>,
+        depth: u8,
+        width: u32,
+        height: u32,
+        mapped: bool,
+    }
+
+    impl X11OverlayConn {
+        fn connect() -> Result<Self, String> {
+            use x11rb::connection::Connection as _;
+            use x11rb::protocol::xproto::{
+                AtomEnum, ColormapAlloc, ConnectionExt as _, CreateGCAux, CreateWindowAux, PropMode, WindowClass,
+            };
+
+            let (conn, screen_num) =
+                x11rb::connect(None).map_err(|e| format!("x11 overlay connect: {e}"))?;
+            let screen = conn
+                .setup()
+                .roots
+                .get(screen_num)
+                .ok_or("x11 overlay: missing default screen")?;
+            let root = screen.root;
+            let width = (screen.width_in_pixels as u32).max(1);
+            let height = (screen.height_in_pixels as u32).max(1);
+
+            let (depth, visual, colormap) = if let Some(vis32) = x11_find_argb32_visual(screen) {
+                let cmap = conn.generate_id().map_err(|e| format!("x11 overlay cmap id: {e}"))?;
+                conn.create_colormap(ColormapAlloc::NONE, cmap, root, vis32)
+                    .map_err(|e| format!("x11 overlay create_colormap: {e}"))?;
+                (32u8, vis32, Some(cmap))
+            } else {
+                (screen.root_depth, screen.root_visual, None)
+            };
+
+            let window = conn.generate_id().map_err(|e| format!("x11 overlay win id: {e}"))?;
+            let mut aux = CreateWindowAux::new()
+                .background_pixel(0)
+                .border_pixel(0)
+                .override_redirect(1);
+            if let Some(cmap) = colormap {
+                aux = aux.colormap(cmap);
+            }
+            conn.create_window(
+                depth,
+                window,
+                root,
+                0,
+                0,
+                width as u16,
+                height as u16,
+                0,
+                WindowClass::INPUT_OUTPUT,
+                visual,
+                &aux,
+            )
+            .map_err(|e| format!("x11 overlay create_window: {e}"))?;
+
+            // Set EWMH dock + always-on-top + skip taskbar/pager hints.
+            if let (Ok(wm_type), Ok(dock)) = (
+                x11_intern_atom(&conn, b"_NET_WM_WINDOW_TYPE"),
+                x11_intern_atom(&conn, b"_NET_WM_WINDOW_TYPE_DOCK"),
+            ) {
+                let _ = conn.change_property(
+                    PropMode::REPLACE,
+                    window,
+                    wm_type,
+                    AtomEnum::ATOM,
+                    32,
+                    1,
+                    &dock.to_ne_bytes(),
+                );
+            }
+            if let (Ok(wm_state), Ok(above), Ok(skip_tb), Ok(skip_pg)) = (
+                x11_intern_atom(&conn, b"_NET_WM_STATE"),
+                x11_intern_atom(&conn, b"_NET_WM_STATE_ABOVE"),
+                x11_intern_atom(&conn, b"_NET_WM_STATE_SKIP_TASKBAR"),
+                x11_intern_atom(&conn, b"_NET_WM_STATE_SKIP_PAGER"),
+            ) {
+                let mut atoms = Vec::with_capacity(12);
+                atoms.extend_from_slice(&above.to_ne_bytes());
+                atoms.extend_from_slice(&skip_tb.to_ne_bytes());
+                atoms.extend_from_slice(&skip_pg.to_ne_bytes());
+                let _ = conn.change_property(
+                    PropMode::REPLACE,
+                    window,
+                    wm_state,
+                    AtomEnum::ATOM,
+                    32,
+                    3,
+                    &atoms,
+                );
+            }
+            let _ = conn.change_property(
+                PropMode::REPLACE,
+                window,
+                AtomEnum::WM_NAME,
+                AtomEnum::STRING,
+                8,
+                OVERLAY_NAMESPACE.len() as u32,
+                OVERLAY_NAMESPACE.as_bytes(),
+            );
+
+            // Empty XShape input region => 100% click-through on X11 & XWayland.
+            let _ = x11_set_shape_input_rects(&conn, window, &[]);
+
+            let gc = conn.generate_id().map_err(|e| format!("x11 overlay gc id: {e}"))?;
+            conn.create_gc(gc, window, &CreateGCAux::new())
+                .map_err(|e| format!("x11 overlay create_gc: {e}"))?;
+            conn.flush().map_err(|e| format!("x11 overlay flush: {e}"))?;
+
+            Ok(Self {
+                conn,
+                window,
+                gc,
+                colormap,
+                depth,
+                width,
+                height,
+                mapped: false,
+            })
+        }
+
+        fn dimensions(&self) -> (u32, u32) {
+            (self.width, self.height)
+        }
+
+        fn present(&mut self, pixels: &[u8], has_items: bool) -> Result<(), String> {
+            use x11rb::connection::Connection as _;
+            use x11rb::protocol::xproto::{ConfigureWindowAux, ConnectionExt as _, StackMode};
+
+            let expected = (self.width as usize)
+                .checked_mul(self.height as usize)
+                .and_then(|n| n.checked_mul(4))
+                .ok_or("x11 overlay: buffer size overflow")?;
+            if pixels.len() != expected {
+                return Err(format!(
+                    "x11 overlay: pixel buffer mismatch ({} != {expected})",
+                    pixels.len()
+                ));
+            }
+
+            if !has_items {
+                if self.mapped {
+                    self.conn
+                        .unmap_window(self.window)
+                        .map_err(|e| format!("x11 overlay unmap: {e}"))?;
+                    self.conn.flush().map_err(|e| format!("x11 overlay flush: {e}"))?;
+                    self.mapped = false;
+                }
+                return Ok(());
+            }
+
+            if !self.mapped {
+                self.conn
+                    .map_window(self.window)
+                    .map_err(|e| format!("x11 overlay map: {e}"))?;
+                let _ = self.conn.configure_window(
+                    self.window,
+                    &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE),
+                );
+                self.mapped = true;
+            }
+            // Buffer is already premultiplied little-endian BGRA ([B, G, R, A]) matching 32-bit ZPixmap.
+            x11_put_image_strips(&self.conn, self.window, self.gc, self.depth, self.width, self.height, pixels)?;
+            self.conn.flush().map_err(|e| format!("x11 overlay flush: {e}"))
+        }
+    }
+
+    impl Drop for X11OverlayConn {
+        fn drop(&mut self) {
+            use x11rb::connection::Connection as _;
+            use x11rb::protocol::xproto::ConnectionExt as _;
+            if self.mapped {
+                let _ = self.conn.unmap_window(self.window);
+            }
+            let _ = self.conn.free_gc(self.gc);
+            let _ = self.conn.destroy_window(self.window);
+            if let Some(cmap) = self.colormap {
+                let _ = self.conn.free_colormap(cmap);
+            }
+            let _ = self.conn.flush();
+        }
+    }
+
+    enum OverlayBackend {
+        Wayland(OverlayConn),
+        X11(X11OverlayConn),
+    }
+
+    impl OverlayBackend {
+        fn connect(out_w: u32, out_h: u32) -> Result<Self, String> {
+            let has_wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
+            let has_x11 = std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty());
+
+            if has_wayland {
+                match OverlayConn::connect(out_w, out_h) {
+                    Ok(wl) => return Ok(Self::Wayland(wl)),
+                    Err(wl_err) => {
+                        if has_x11 {
+                            match X11OverlayConn::connect() {
+                                Ok(x11) => {
+                                    eprintln!(
+                                        "[overlay] Wayland layer-shell unavailable ({wl_err}); using X11/XWayland fallback"
+                                    );
+                                    return Ok(Self::X11(x11));
+                                }
+                                Err(x11_err) => {
+                                    return Err(format!("wayland: {wl_err}; x11: {x11_err}"));
+                                }
+                            }
+                        }
+                        return Err(wl_err);
+                    }
+                }
+            }
+
+            if has_x11 {
+                let x11 = X11OverlayConn::connect()?;
+                eprintln!("[overlay] using X11 click-through overlay");
+                return Ok(Self::X11(x11));
+            }
+
+            Err("neither WAYLAND_DISPLAY nor DISPLAY is set".into())
+        }
+
+        fn dimensions(&self) -> (u32, u32) {
+            match self {
+                Self::Wayland(c) => c.dimensions(),
+                Self::X11(c) => c.dimensions(),
+            }
+        }
+
+        fn present(&mut self, pixels: &[u8], has_items: bool) -> Result<(), String> {
+            match self {
+                Self::Wayland(c) => c.present(pixels),
+                Self::X11(c) => c.present(pixels, has_items),
+            }
+        }
+    }
+
     pub enum OverlayCmd {
         Draw(String),
         InkDraw {
@@ -2960,7 +3315,7 @@ mod linux {
                 .spawn(move || {
                     let mut state = OverlayState::new(out_w, out_h);
                     let mut session_id = thread_sid;
-                    let mut conn = match OverlayConn::connect(out_w, out_h) {
+                    let mut conn = match OverlayBackend::connect(out_w, out_h) {
                         Ok(c) => {
                             let (cw, ch) = c.dimensions();
                             if cw != state.out_w || ch != state.out_h {
@@ -2974,7 +3329,7 @@ mod linux {
                             Some(c)
                         }
                         Err(e) => {
-                            eprintln!("[overlay] Wayland overlay unavailable ({e}); running cache-only");
+                            eprintln!("[overlay] display overlay unavailable ({e}); running cache-only");
                             None
                         }
                     };
@@ -3178,7 +3533,7 @@ mod linux {
                                 }
                             }
                             if let Some(c) = conn.as_mut()
-                                && let Err(e) = c.present(&pixels)
+                                && let Err(e) = c.present(&pixels, !state.items.is_empty())
                             {
                                 eprintln!("[overlay] present failed ({e}); switching to cache-only");
                                 conn = None;

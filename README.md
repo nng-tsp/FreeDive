@@ -11,20 +11,33 @@ See [`docs/USAGE.md`](docs/USAGE.md) for daily voice tips, the full command chea
 - **Dual native Rust interfaces (Lunar UI default & Classic UI)** — Starts in the clean **Lunar** modular interface by default, with one-click switching to the compact **Classic** layout; both share the same live startup splash, backend controls, and settings.
 - **Lunar UI redesign & 60+ dark themes** — A completely distinct, beginner-friendly workspace with a floating bottom pill dock, centered layout, orbital moon hero, numbered `01–04` Quick Start cards, **Copy Diagnostics** (one-click clipboard copy + `~/.cache/freedive/diagnostics-latest.txt` save with zero terminal clutter), and **60 curated dark palettes** plus an interactive **Custom Theme Creator** (pick Background, Card surface & Accent colours with live preview) under **Appearance → Texture and Resource Packs → Colour & theme**.
 - **Texture and Resource Packs (128×128 Icons & 116 Cursors)** — Under **Appearance → Texture and Resource Packs**, switch live between **8 upscaled 128×128 built-in icon packs** (including borderless Lunar-synced 32-bit packs and **Lunar Pixel Pack** default) plus one-click custom user uploads (sprite sheets, folders, or `.zip`), and **116 custom virtual cursors** across **Dark Lunar (58)** (**Lunar Moon** default) and **Vibrant (58)** with live previews and search.
-- **Hybrid local CPU speech & neural voice** — Silero VAD + `sherpa-onnx` (**NVIDIA Parakeet-TDT v2 `int8`** default, with `auto` hybrid routing, Moonshine v2, SenseVoice, Parakeet-TDT v3, and Whisper Small), **Smart Turn v3** semantic endpointing, RNNoise suppression, optional **PipeWire WebRTC AEC3** echo cancellation, and offline **Kokoro-82M** neural TTS with barge-in (all bundled directly in the AppImage with `rapidocr-onnxruntime` and `kokoro-onnx`). Audio is transcribed locally and never uploaded for STT.
-- **Set-of-Mark (SoM) visual grounding, 1–4 ms OCR pre-indexer & instant local commands** — Quietly pre-indexes settled screens in the background (0% idle CPU) so voice commands like `"Click Create Images"`, `"Circle the Google logo"`, or `"Underline Ask Google"` resolve pixel-exact coordinates in **1–4 ms** with zero LLM calls, backed by **RapidOCR + AT-SPI** and **Set-of-Mark** (`#1`, `#2`, …) for compact local VLMs (**Gemma 3 4B QAT**, **SmolVLM2 2.2B**). Common workspace, window, browser, Wikipedia/web search, local file/content search (`fd`/`ripgrep`), voice macros, Focus Pomodoro coach, Linux system health/lock commands, voice to-do list, scroll, media, brightness, math, clipboard, screenshot-save, and memory commands run locally with zero LLM calls.
+- **Hybrid local CPU speech & neural voice** — Silero VAD + `sherpa-onnx` (**NVIDIA Parakeet-TDT v2 `int8`** default, with `auto` hybrid routing, Moonshine v2, SenseVoice, Parakeet-TDT v3, and Whisper Small), fast `0.52s` end-of-speech endpointing, vectorized NumPy audio DSP, RNNoise suppression, optional **PipeWire WebRTC AEC3** echo cancellation, and offline **Kokoro-82M** neural TTS with instant barge-in (all bundled directly in the packages with `rapidocr-onnxruntime` and `kokoro-onnx`). Audio is transcribed locally and never uploaded for STT.
+- **Set-of-Mark (SoM) visual grounding, <1 ms AX-tree & OCR pre-indexer, and instant local commands** — Quietly pre-indexes settled screens in the background (0% idle CPU, with 4×4 block-diff popup invalidation and multi-word box merging) so voice commands like `"Click Create Images"`, `"Circle the Google logo"`, or `"Underline Ask Google"` resolve pixel-exact coordinates in **<1 ms** with zero LLM calls, backed by **AT-SPI + RapidOCR** and crisp **Set-of-Mark** (`#1`, `#2`, …) for compact local VLMs (**Gemma 3 4B QAT**, **SmolVLM2 2.2B**). Common workspace, window, browser, Wikipedia/web search, local file/content search (`fd`/`ripgrep`), voice macros, Focus Pomodoro coach, Linux system health/lock commands, voice to-do list, scroll, media, brightness, math, clipboard, screenshot-save, and memory commands run locally with zero LLM calls.
 - **Privacy Shield & Clean Web Reader** — Automatically pauses cloud screenshot uploads whenever a password manager (KeePassXC, Bitwarden, 1Password, keyring) or private/incognito window is focused, redacts secrets from logs/errors/clipboard, and extracts clean readable text from public URLs (with strict SSRF IP blocking) to save vision tokens.
-- **Drive mode & synced overlay cursor** — Operates your desktop using Niri IPC, Wayland virtual keyboard/pointer input, and your chosen vision-capable planner. In Drive mode, the cyan virtual cursor (`freedive-cursor`) glides smoothly with overlays, yields to real pointer activity on compositors with idle notifications, and live overlays can be composited directly into screenshots.
-- **Built-in Local Engine (`llama-server`)** — Optional zero-idle-overhead offline GGUF + `mmproj` vision model manager with automatic PC hardware detection and compatibility badges (`SmolVLM-500M`, `SmolVLM2 2.2B`, `Qwen2.5-VL 3B/7B`, `Gemma 3 4B/12B`, **Gemma 3 QAT 4B/12B/27B**, `UI-TARS-7B`, `Gemma 4 26B A4B`).
+- **Drive mode & cross-DE click-through overlays (Wayland + X11)** — Operates your desktop across **KDE Plasma (Wayland/X11), GNOME (Wayland/X11), Niri, Hyprland, Sway, XFCE, i3, Cinnamon, and MATE** using native compositor IPC, `xdg-desktop-portal` (with persistent restore tokens), Wayland layer-shell (`exclusive_zone = -1`), and automatic **32-bit ARGB X11/XWayland** click-through overlay & interactive HUD pill fallbacks.
+- **Fast Cloud + Built-in Local Engine (`llama-server`)** — 60s persistent TLS pools, Anthropic prompt caching, OpenAI/Gemini thinking caps, `MEDIA_RESOLUTION_MEDIUM` vision prefill, and multi-step action batching for cloud models; plus an optional zero-idle-overhead offline GGUF + `mmproj` engine with Q8 KV-cache quantization, automatic Vulkan/CUDA GPU offload when available, and compatibility badges (`SmolVLM-500M`, `SmolVLM2 2.2B`, `Qwen2.5-VL 3B/7B`, `Gemma 3 4B/12B`, **Gemma 3 QAT 4B/12B/27B**, `UI-TARS-7B`, `Gemma 4 26B A4B`).
 - **Hybrid In-App Updater (`Terminal Velocity`) & Built-In Reports** — Dedicated **Settings → Updates** tab supporting ~500 KB **Terminal Velocity** Python patches (SHA-256 verified with automatic crash-guard rollback) alongside 1-click full AppImage updates and Arch `pacman -U` upgrades, plus a dedicated **Reports** tab for zero-account private bug reports with optional screenshots and direct two-way maintainer replies.
 - **Optional Skydive-style Live Stream Mode** — Off by default in Settings; streams voice and screen frames over official realtime WebSocket APIs with automatic fallback to standard turn-based execution on other providers.
 - **Clickable top HUD bar & two-tier memory** — Persistent non-focusable overlay (`freedive-hud`) with a compact action menu (**Stop**, **PTT** / **Finish**, **Save shot**, **Quit**), ephemeral per-instance session cache, persistent **Saved** tab, **MarkItDown** local document conversion, **SQLite FTS5** hybrid search, and secret-redacted Wayland clipboard indexing.
 
 ## Quick Start
 
-### Arch Linux / CachyOS / EndeavourOS (1-line install)
+Download native packages directly from [**GitHub Releases (Latest)**](https://github.com/nng-tsp/FreeDive/releases/latest) — all 4 formats bundle the Rust GUI, Linux client, standalone Python 3.12 runtime, OCR, and TTS:
 
-Install the prebuilt native Arch package directly from [**GitHub Releases**](https://github.com/nng-tsp/FreeDive/releases/latest) (adds `/usr/bin/freedive`, desktop entry, and icon):
+### Ubuntu / Debian / Linux Mint / Pop!_OS (`.deb`)
+
+```sh
+curl -LO https://github.com/nng-tsp/FreeDive/releases/download/v5.15.10/FreeDive-5.15.10-amd64.deb
+sudo apt install ./FreeDive-5.15.10-amd64.deb
+```
+
+### Fedora / Nobara / openSUSE / RHEL (`.rpm`)
+
+```sh
+sudo dnf install https://github.com/nng-tsp/FreeDive/releases/download/v5.15.10/FreeDive-5.15.10-1.x86_64.rpm
+```
+
+### Arch Linux / CachyOS / EndeavourOS (`.pkg.tar.zst`)
 
 ```sh
 sudo pacman -U https://github.com/nng-tsp/FreeDive/releases/download/v5.15.10/freedive-bin-5.15.10-1-x86_64.pkg.tar.zst
@@ -32,7 +45,7 @@ sudo pacman -U https://github.com/nng-tsp/FreeDive/releases/download/v5.15.10/fr
 
 *(A ready-to-use `PKGBUILD` and `.SRCINFO` are also included in [`packaging/aur/`](packaging/aur/).)*
 
-### AppImage
+### Universal AppImage (Any Linux Distro)
 
 Download the latest `FreeDive-x86_64.AppImage` from [**GitHub Releases (Latest)**](https://github.com/nng-tsp/FreeDive/releases/latest):
 
@@ -73,10 +86,13 @@ cargo build --release --locked --manifest-path clients/Cargo.toml -p freedive-li
 clients/target/release/freedive
 ```
 
-To build the standalone AppImage (`.scratch/appimage/FreeDive-x86_64.AppImage`):
+To build native Linux packages (`.scratch/appimage/FreeDive-x86_64.AppImage` and `.scratch/packages/`):
 
 ```sh
 bash clients/linux/packaging/build-appimage.sh
+bash clients/linux/packaging/build-deb.sh --appdir .scratch/appimage/FreeDive.AppDir
+bash clients/linux/packaging/build-rpm.sh --appdir .scratch/appimage/FreeDive.AppDir
+bash clients/linux/packaging/build-arch-pkg.sh --appdir .scratch/appimage/FreeDive.AppDir
 ```
 
 For headless/CLI usage, run `./FreeDive-x86_64.AppImage client --help`.

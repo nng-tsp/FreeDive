@@ -1,0 +1,86 @@
+name: Release Native Linux Packages
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Optional version override (e.g. v5.15.11)"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  linux-packages:
+    name: Build Native Linux Packages (AppImage, .deb, .rpm, Arch)
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry & build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: clients
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential pkg-config curl git binutils zstd rpm file \
+            libasound2-dev libx11-dev libxkbcommon-dev libxcb1-dev \
+            libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libgtk-3-dev libssl-dev libpipewire-0.3-dev libclang-dev \
+            libwayland-dev libxrandr-dev libxtst-dev
+
+      - name: Build AppImage (and reusable AppDir)
+        run: |
+          chmod +x clients/linux/packaging/build-appimage.sh \
+                   clients/linux/packaging/build-deb.sh \
+                   clients/linux/packaging/build-rpm.sh \
+                   clients/linux/packaging/build-arch-pkg.sh
+          ./clients/linux/packaging/build-appimage.sh
+
+      - name: Build native .deb, .rpm, and Arch .pkg.tar.zst packages
+        run: |
+          mkdir -p dist-release
+          cp .scratch/appimage/FreeDive-x86_64.AppImage dist-release/
+          ./clients/linux/packaging/build-deb.sh --appdir .scratch/appimage/FreeDive.AppDir
+          ./clients/linux/packaging/build-rpm.sh --appdir .scratch/appimage/FreeDive.AppDir
+          ./clients/linux/packaging/build-arch-pkg.sh --appdir .scratch/appimage/FreeDive.AppDir
+          cp .scratch/packages/FreeDive-*-amd64.deb dist-release/
+          cp .scratch/packages/FreeDive-*-1.x86_64.rpm dist-release/
+          cp .scratch/packages/freedive-bin-*-x86_64.pkg.tar.zst dist-release/
+          (cd dist-release && sha256sum * > SHA256SUMS.txt)
+          ls -lh dist-release/
+
+      - name: Upload Linux release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: freedive-linux-packages
+          path: dist-release/*
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [linux-packages]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Download built Linux packages
+        uses: actions/download-artifact@v4
+        with:
+          name: freedive-linux-packages
+          path: dist-release
+
+      - name: Publish to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist-release/*
+          generate_release_notes: true

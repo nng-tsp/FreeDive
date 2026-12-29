@@ -88,6 +88,22 @@ impl HudAnchor {
             Self::BottomRight => (ANCHOR_BOTTOM_BIT | ANCHOR_RIGHT_BIT, 0, 12, 12, 0),
         }
     }
+
+    /// Compute `(x, y)` screen origin for an X11/XWayland floating HUD window.
+    pub fn x11_origin(self, screen_w: u32, screen_h: u32, win_w: u32, win_h: u32) -> (i16, i16) {
+        let x = match self {
+            Self::TopCenter | Self::BottomCenter => screen_w.saturating_sub(win_w) / 2,
+            Self::TopLeft | Self::BottomLeft => 12,
+            Self::TopRight | Self::BottomRight => screen_w.saturating_sub(win_w.saturating_add(12)),
+        };
+        let y = match self {
+            Self::TopCenter | Self::TopLeft | Self::TopRight => 10,
+            Self::BottomCenter | Self::BottomLeft | Self::BottomRight => {
+                screen_h.saturating_sub(win_h.saturating_add(12))
+            }
+        };
+        (x.min(i16::MAX as u32) as i16, y.min(i16::MAX as u32) as i16)
+    }
 }
 
 /// Action emitted when the user clicks the HUD pill or its dropdown menu.
@@ -1583,6 +1599,451 @@ mod linux {
         }
     }
 
+    // ------------------------------------------------------------------ X11 / XWayland HUD Fallback
+
+    fn x11_find_argb32_visual(screen: &x11rb::protocol::xproto::Screen) -> Option<u32> {
+        use x11rb::protocol::xproto::VisualClass;
+        for depth in &screen.allowed_depths {
+            if depth.depth == 32 {
+                for vis in &depth.visuals {
+                    if vis.class == VisualClass::TRUE_COLOR {
+                        return Some(vis.visual_id);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn x11_intern_atom(conn: &x11rb::rust_connection::RustConnection, name: &[u8]) -> Result<u32, String> {
+        use x11rb::protocol::xproto::ConnectionExt as _;
+        conn.intern_atom(false, name)
+            .map_err(|e| format!("x11 hud intern_atom: {e}"))?
+            .reply()
+            .map(|r| r.atom)
+            .map_err(|e| format!("x11 hud intern_atom reply: {e}"))
+    }
+
+    fn x11_set_shape_input_rects(
+        conn: &x11rb::rust_connection::RustConnection,
+        window: u32,
+        rects: &[(i16, i16, u16, u16)],
+    ) -> bool {
+        use std::io::IoSlice;
+        use x11rb::connection::RequestConnection as _;
+        use x11rb::protocol::xproto::ConnectionExt as _;
+
+        let Ok(cookie) = conn.query_extension(b"SHAPE") else {
+            return false;
+        };
+        let Ok(reply) = cookie.reply() else {
+            return false;
+        };
+        if !reply.present {
+            return false;
+        }
+        let length_words = 4u16.saturating_add((rects.len() as u16).saturating_mul(2));
+        let mut req = Vec::with_capacity((length_words as usize) * 4);
+        req.push(reply.major_opcode);
+        req.push(1); // ShapeRectangles minor opcode
+        req.extend_from_slice(&length_words.to_ne_bytes());
+        req.push(0); // SO::SET (ShapeSet)
+        req.push(2); // SK::INPUT (ShapeInput)
+        req.push(0); // ClipOrdering::UNSORTED
+        req.push(0); // pad
+        req.extend_from_slice(&window.to_ne_bytes());
+        req.extend_from_slice(&0i16.to_ne_bytes());
+        req.extend_from_slice(&0i16.to_ne_bytes());
+        for &(x, y, w, h) in rects {
+            req.extend_from_slice(&x.to_ne_bytes());
+            req.extend_from_slice(&y.to_ne_bytes());
+            req.extend_from_slice(&w.to_ne_bytes());
+            req.extend_from_slice(&h.to_ne_bytes());
+        }
+        let slices = [IoSlice::new(&req)];
+        conn.send_request_without_reply(&slices, Vec::new()).is_ok()
+    }
+
+    struct X11HudConn {
+        conn: x11rb::rust_connection::RustConnection,
+        window: u32,
+        gc: u32,
+        colormap: Option<u32>,
+        depth: u8,
+        screen_w: u32,
+        screen_h: u32,
+        width: u32,
+        height: u32,
+        input_height: u32,
+        anchor: HudAnchor,
+        mapped: bool,
+        last_pixels: Vec<u8>,
+    }
+
+    impl X11HudConn {
+        fn connect(initial_pixels: &[u8], width: u32, height: u32) -> Result<Self, String> {
+            use x11rb::connection::Connection as _;
+            use x11rb::protocol::xproto::{
+                AtomEnum, ColormapAlloc, ConnectionExt as _, CreateGCAux, CreateWindowAux, EventMask, PropMode,
+                WindowClass,
+            };
+
+            let expected = (width as usize)
+                .checked_mul(height as usize)
+                .and_then(|n| n.checked_mul(4))
+                .ok_or("x11 hud: buffer size overflow")?;
+            if initial_pixels.len() != expected {
+                return Err("x11 hud: initial buffer size mismatch".into());
+            }
+
+            let (conn, screen_num) = x11rb::connect(None).map_err(|e| format!("x11 hud connect: {e}"))?;
+            let screen = conn
+                .setup()
+                .roots
+                .get(screen_num)
+                .ok_or("x11 hud: missing default screen")?;
+            let root = screen.root;
+            let screen_w = (screen.width_in_pixels as u32).max(1);
+            let screen_h = (screen.height_in_pixels as u32).max(1);
+
+            let (depth, visual, colormap) = if let Some(vis32) = x11_find_argb32_visual(screen) {
+                let cmap = conn.generate_id().map_err(|e| format!("x11 hud cmap id: {e}"))?;
+                conn.create_colormap(ColormapAlloc::NONE, cmap, root, vis32)
+                    .map_err(|e| format!("x11 hud create_colormap: {e}"))?;
+                (32u8, vis32, Some(cmap))
+            } else {
+                (screen.root_depth, screen.root_visual, None)
+            };
+
+            let anchor = HudAnchor::from_env();
+            let initial_win_h = if depth == 32 { height } else { HUD_HEIGHT };
+            let (wx, wy) = anchor.x11_origin(screen_w, screen_h, width, height);
+
+            let window = conn.generate_id().map_err(|e| format!("x11 hud win id: {e}"))?;
+            let event_mask = EventMask::BUTTON_PRESS
+                | EventMask::POINTER_MOTION
+                | EventMask::LEAVE_WINDOW
+                | EventMask::EXPOSURE;
+            let mut aux = CreateWindowAux::new()
+                .background_pixel(0)
+                .border_pixel(0)
+                .override_redirect(1)
+                .event_mask(event_mask);
+            if let Some(cmap) = colormap {
+                aux = aux.colormap(cmap);
+            }
+            conn.create_window(
+                depth,
+                window,
+                root,
+                wx,
+                wy,
+                width as u16,
+                initial_win_h as u16,
+                0,
+                WindowClass::INPUT_OUTPUT,
+                visual,
+                &aux,
+            )
+            .map_err(|e| format!("x11 hud create_window: {e}"))?;
+
+            if let (Ok(wm_type), Ok(dock)) = (
+                x11_intern_atom(&conn, b"_NET_WM_WINDOW_TYPE"),
+                x11_intern_atom(&conn, b"_NET_WM_WINDOW_TYPE_DOCK"),
+            ) {
+                let _ = conn.change_property(
+                    PropMode::REPLACE,
+                    window,
+                    wm_type,
+                    AtomEnum::ATOM,
+                    32,
+                    1,
+                    &dock.to_ne_bytes(),
+                );
+            }
+            if let (Ok(wm_state), Ok(above), Ok(skip_tb), Ok(skip_pg)) = (
+                x11_intern_atom(&conn, b"_NET_WM_STATE"),
+                x11_intern_atom(&conn, b"_NET_WM_STATE_ABOVE"),
+                x11_intern_atom(&conn, b"_NET_WM_STATE_SKIP_TASKBAR"),
+                x11_intern_atom(&conn, b"_NET_WM_STATE_SKIP_PAGER"),
+            ) {
+                let mut atoms = Vec::with_capacity(12);
+                atoms.extend_from_slice(&above.to_ne_bytes());
+                atoms.extend_from_slice(&skip_tb.to_ne_bytes());
+                atoms.extend_from_slice(&skip_pg.to_ne_bytes());
+                let _ = conn.change_property(
+                    PropMode::REPLACE,
+                    window,
+                    wm_state,
+                    AtomEnum::ATOM,
+                    32,
+                    3,
+                    &atoms,
+                );
+            }
+            let _ = conn.change_property(
+                PropMode::REPLACE,
+                window,
+                AtomEnum::WM_NAME,
+                AtomEnum::STRING,
+                8,
+                HUD_NAMESPACE.len() as u32,
+                HUD_NAMESPACE.as_bytes(),
+            );
+
+            let gc = conn.generate_id().map_err(|e| format!("x11 hud gc id: {e}"))?;
+            conn.create_gc(gc, window, &CreateGCAux::new())
+                .map_err(|e| format!("x11 hud create_gc: {e}"))?;
+
+            let mut hud = Self {
+                conn,
+                window,
+                gc,
+                colormap,
+                depth,
+                screen_w,
+                screen_h,
+                width,
+                height,
+                input_height: HUD_HEIGHT,
+                anchor,
+                mapped: false,
+                last_pixels: initial_pixels.to_vec(),
+            };
+            hud.apply_input_region(HUD_HEIGHT)?;
+            hud.conn
+                .map_window(hud.window)
+                .map_err(|e| format!("x11 hud map: {e}"))?;
+            hud.mapped = true;
+            hud.blit(initial_pixels)?;
+            hud.conn.flush().map_err(|e| format!("x11 hud flush: {e}"))?;
+            Ok(hud)
+        }
+
+        fn apply_input_region(&mut self, height: u32) -> Result<(), String> {
+            use x11rb::protocol::xproto::{ConfigureWindowAux, ConnectionExt as _};
+            if height == 0 {
+                let _ = x11_set_shape_input_rects(&self.conn, self.window, &[]);
+                if self.mapped {
+                    self.conn
+                        .unmap_window(self.window)
+                        .map_err(|e| format!("x11 hud unmap: {e}"))?;
+                    self.mapped = false;
+                }
+            } else {
+                let pill_h = height.min(HUD_HEIGHT) as u16;
+                let mut rects = vec![(0i16, 0i16, self.width as u16, pill_h)];
+                if height > HUD_HEIGHT {
+                    rects.push((
+                        MENU_STRIP_X as i16,
+                        MENU_STRIP_Y as i16,
+                        MENU_STRIP_W as u16,
+                        MENU_STRIP_H as u16,
+                    ));
+                }
+                let _ = x11_set_shape_input_rects(&self.conn, self.window, &rects);
+                if self.depth != 32 {
+                    let target_h = if height > HUD_HEIGHT { self.height } else { HUD_HEIGHT };
+                    let _ = self.conn.configure_window(
+                        self.window,
+                        &ConfigureWindowAux::new().height(target_h),
+                    );
+                }
+                if !self.mapped {
+                    self.conn
+                        .map_window(self.window)
+                        .map_err(|e| format!("x11 hud map: {e}"))?;
+                    self.mapped = true;
+                }
+            }
+            self.input_height = height;
+            Ok(())
+        }
+
+        fn blit(&self, pixels: &[u8]) -> Result<(), String> {
+            use x11rb::protocol::xproto::{ConnectionExt as _, ImageFormat};
+            if !self.mapped {
+                return Ok(());
+            }
+            let visible_h = if self.depth == 32 || self.input_height > HUD_HEIGHT {
+                self.height
+            } else {
+                HUD_HEIGHT.min(self.height)
+            };
+            let byte_len = (self.width as usize) * (visible_h as usize) * 4;
+            if pixels.len() < byte_len {
+                return Err("x11 hud: pixel buffer too short".into());
+            }
+            self.conn
+                .put_image(
+                    ImageFormat::Z_PIXMAP,
+                    self.window,
+                    self.gc,
+                    self.width as u16,
+                    visible_h as u16,
+                    0,
+                    0,
+                    0,
+                    self.depth,
+                    &pixels[..byte_len],
+                )
+                .map_err(|e| format!("x11 hud put_image: {e}"))?;
+            Ok(())
+        }
+
+        fn set_input_height(&mut self, height: u32) -> Result<(), String> {
+            use x11rb::connection::Connection as _;
+            if self.input_height == height {
+                return Ok(());
+            }
+            self.apply_input_region(height)?;
+            self.conn.flush().map_err(|e| format!("x11 hud flush: {e}"))
+        }
+
+        fn set_anchor(&mut self, anchor: HudAnchor) -> Result<(), String> {
+            use x11rb::connection::Connection as _;
+            use x11rb::protocol::xproto::{ConfigureWindowAux, ConnectionExt as _};
+            if self.anchor == anchor {
+                return Ok(());
+            }
+            let (wx, wy) = anchor.x11_origin(self.screen_w, self.screen_h, self.width, self.height);
+            self.conn
+                .configure_window(
+                    self.window,
+                    &ConfigureWindowAux::new().x(wx as i32).y(wy as i32),
+                )
+                .map_err(|e| format!("x11 hud move: {e}"))?;
+            self.conn.flush().map_err(|e| format!("x11 hud flush: {e}"))?;
+            self.anchor = anchor;
+            Ok(())
+        }
+
+        fn present(&mut self, pixels: &[u8]) -> Result<(), String> {
+            use x11rb::connection::Connection as _;
+            self.last_pixels.clear();
+            self.last_pixels.extend_from_slice(pixels);
+            self.blit(pixels)?;
+            self.conn.flush().map_err(|e| format!("x11 hud flush: {e}"))
+        }
+
+        fn drain_pointer_events(&mut self) -> Result<Vec<HudPointerEvent>, String> {
+            use x11rb::connection::Connection as _;
+            use x11rb::protocol::Event;
+            let mut out = Vec::new();
+            let mut need_redraw = false;
+            loop {
+                match self.conn.poll_for_event() {
+                    Ok(Some(Event::MotionNotify(m))) => {
+                        out.push(HudPointerEvent::Motion(m.event_x as f32, m.event_y as f32));
+                    }
+                    Ok(Some(Event::LeaveNotify(_))) => {
+                        out.push(HudPointerEvent::Leave);
+                    }
+                    Ok(Some(Event::ButtonPress(b))) if b.detail == 1 => {
+                        out.push(HudPointerEvent::LeftClick(b.event_x as f32, b.event_y as f32));
+                    }
+                    Ok(Some(Event::Expose(e))) if e.count == 0 => {
+                        need_redraw = true;
+                    }
+                    Ok(Some(_)) => {}
+                    Ok(None) => break,
+                    Err(e) => return Err(format!("x11 hud poll_for_event: {e}")),
+                }
+            }
+            if need_redraw && self.mapped {
+                let _ = self.blit(&self.last_pixels);
+                let _ = self.conn.flush();
+            }
+            Ok(out)
+        }
+    }
+
+    impl Drop for X11HudConn {
+        fn drop(&mut self) {
+            use x11rb::connection::Connection as _;
+            use x11rb::protocol::xproto::ConnectionExt as _;
+            if self.mapped {
+                let _ = self.conn.unmap_window(self.window);
+            }
+            let _ = self.conn.free_gc(self.gc);
+            let _ = self.conn.destroy_window(self.window);
+            if let Some(cmap) = self.colormap {
+                let _ = self.conn.free_colormap(cmap);
+            }
+            let _ = self.conn.flush();
+        }
+    }
+
+    enum HudBackend {
+        Wayland(HudConn),
+        X11(X11HudConn),
+    }
+
+    impl HudBackend {
+        fn connect(initial_pixels: &[u8]) -> Result<Self, String> {
+            let has_wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
+            let has_x11 = std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty());
+
+            if has_wayland {
+                match HudConn::connect(initial_pixels, HUD_WIDTH, HUD_MENU_HEIGHT, HUD_NAMESPACE, None) {
+                    Ok(wl) => return Ok(Self::Wayland(wl)),
+                    Err(wl_err) => {
+                        if has_x11 {
+                            match X11HudConn::connect(initial_pixels, HUD_WIDTH, HUD_MENU_HEIGHT) {
+                                Ok(x11) => {
+                                    eprintln!(
+                                        "[hud] Wayland layer-shell unavailable ({wl_err}); using X11/XWayland floating pill fallback"
+                                    );
+                                    return Ok(Self::X11(x11));
+                                }
+                                Err(x11_err) => {
+                                    return Err(format!("wayland: {wl_err}; x11: {x11_err}"));
+                                }
+                            }
+                        }
+                        return Err(wl_err);
+                    }
+                }
+            }
+
+            if has_x11 {
+                let x11 = X11HudConn::connect(initial_pixels, HUD_WIDTH, HUD_MENU_HEIGHT)?;
+                eprintln!("[hud] using X11 floating HUD pill");
+                return Ok(Self::X11(x11));
+            }
+
+            Err("neither WAYLAND_DISPLAY nor DISPLAY is set".into())
+        }
+
+        fn set_anchor(&mut self, anchor: HudAnchor) -> Result<(), String> {
+            match self {
+                Self::Wayland(c) => c.set_anchor(anchor),
+                Self::X11(c) => c.set_anchor(anchor),
+            }
+        }
+
+        fn set_input_height(&mut self, height: u32) -> Result<(), String> {
+            match self {
+                Self::Wayland(c) => c.set_input_height(height),
+                Self::X11(c) => c.set_input_height(height),
+            }
+        }
+
+        fn drain_pointer_events(&mut self) -> Result<Vec<HudPointerEvent>, String> {
+            match self {
+                Self::Wayland(c) => c.drain_pointer_events(),
+                Self::X11(c) => c.drain_pointer_events(),
+            }
+        }
+
+        fn present(&mut self, pixels: &[u8]) -> Result<(), String> {
+            match self {
+                Self::Wayland(c) => c.present(pixels),
+                Self::X11(c) => c.present(pixels),
+            }
+        }
+    }
+
     mod cursor;
     pub(crate) use cursor::point_cursor;
     pub use cursor::{click_cursor, move_cursor, show_cursor, shutdown_cursor};
@@ -1642,7 +2103,7 @@ mod linux {
 
             let (tx, rx) = mpsc::channel::<HudMsg>();
             let (action_tx, action_rx) = mpsc::channel::<HudAction>();
-            match HudConn::connect(&initial_pixels, HUD_WIDTH, HUD_MENU_HEIGHT, HUD_NAMESPACE, None) {
+            match HudBackend::connect(&initial_pixels) {
                 Ok(mut conn) => {
                     let spawned = std::thread::Builder::new().name("freedive-hud".into()).spawn(move || {
                         let mut cur_state = initial;
@@ -1858,7 +2319,7 @@ mod linux {
                                 } else {
                                     vec![0u8; (HUD_WIDTH * HUD_MENU_HEIGHT * 4) as usize]
                                 };
-                                match HudConn::connect(&fresh, HUD_WIDTH, HUD_MENU_HEIGHT, HUD_NAMESPACE, None) {
+                                match HudBackend::connect(&fresh) {
                                     Ok(mut next) => {
                                         let _ = next.set_anchor(cur_anchor);
                                         let _ = next.set_input_height(if visible { HUD_HEIGHT } else { 0 });
@@ -2122,5 +2583,12 @@ mod tests {
         assert_eq!(HudAnchor::BottomCenter.layer_anchor_and_margin(), (2, 0, 0, 12, 0));
         assert_eq!(HudAnchor::BottomLeft.layer_anchor_and_margin(), (6, 0, 0, 12, 12));
         assert_eq!(HudAnchor::BottomRight.layer_anchor_and_margin(), (10, 0, 12, 12, 0));
+
+        assert_eq!(HudAnchor::TopCenter.x11_origin(1920, 1080, 520, 104), (700, 10));
+        assert_eq!(HudAnchor::TopLeft.x11_origin(1920, 1080, 520, 104), (12, 10));
+        assert_eq!(HudAnchor::TopRight.x11_origin(1920, 1080, 520, 104), (1388, 10));
+        assert_eq!(HudAnchor::BottomCenter.x11_origin(1920, 1080, 520, 104), (700, 964));
+        assert_eq!(HudAnchor::BottomLeft.x11_origin(1920, 1080, 520, 104), (12, 964));
+        assert_eq!(HudAnchor::BottomRight.x11_origin(1920, 1080, 520, 104), (1388, 964));
     }
 }
