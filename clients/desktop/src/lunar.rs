@@ -8,25 +8,25 @@ thread_local! {
         std::cell::Cell::new((0x06090e, 0x0c121b, 0x46aaff))
     };
 }
-fn background() -> Color32 {
+pub(super) fn background() -> Color32 {
     themes::rgb(THEME_PALETTE.get().0)
 }
-fn surface() -> Color32 {
+pub(super) fn surface() -> Color32 {
     themes::rgb(THEME_PALETTE.get().1)
 }
-fn accent() -> Color32 {
+pub(super) fn accent() -> Color32 {
     themes::rgb(THEME_PALETTE.get().2)
 }
-fn ink() -> Color32 {
+pub(super) fn ink() -> Color32 {
     Color32::from_rgb(232, 241, 252)
 }
-fn dim() -> Color32 {
+pub(super) fn dim() -> Color32 {
     Color32::from_rgb(170, 184, 202)
 }
-fn line() -> Color32 {
+pub(super) fn line() -> Color32 {
     surface().lerp_to_gamma(ink(), 0.16)
 }
-fn tint() -> Color32 {
+pub(super) fn tint() -> Color32 {
     surface().lerp_to_gamma(accent(), 0.15)
 }
 
@@ -101,7 +101,7 @@ pub(super) fn color(value: Color32) -> Color32 {
     accent()
 }
 
-fn apply_style(ui: &mut egui::Ui) {
+pub(super) fn apply_style(ui: &mut egui::Ui) {
     ui.spacing_mut().item_spacing = Vec2::new(10.0, 8.0);
     ui.spacing_mut().button_padding = Vec2::new(12.0, 7.0);
     let v = ui.visuals_mut();
@@ -382,7 +382,12 @@ fn eyebrow(ui: &mut egui::Ui, text: &str) {
 }
 
 impl Dashboard {
-    fn switch_lunar(&mut self, enabled: bool) {
+    pub(super) fn enter_active_palette(&self) -> PaletteScope {
+        let (_, _, bg, surf, acc) = self.lunar.active_theme();
+        PaletteScope::with_palette(bg, surf, acc)
+    }
+
+    pub(super) fn switch_lunar(&mut self, enabled: bool) {
         self.lunar.enabled = enabled;
         self.select_tab(Tab::Dashboard);
         self.save_appearance();
@@ -694,15 +699,14 @@ impl Dashboard {
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 let right = ui.max_rect().right();
-                // Static vector scenery, deliberately clipped away from the controls.
+                // Offline-rendered Bloodshot art. Reduced motion freezes the first frame.
                 if width > 620.0 {
-                    lunar_landscape(
-                        ui.painter(),
-                        egui::Rect::from_min_size(
-                            egui::pos2(right - 270.0, ui.cursor().top()),
-                            Vec2::new(270.0, 120.0),
-                        ),
+                    let rect = egui::Rect::from_min_size(
+                        egui::pos2(right - 270.0, ui.cursor().top()), Vec2::new(270.0, 120.0),
                     );
+                    if !self.textures.lunar_art.paint(ui.painter(), rect, self.lunar.reduced_motion || preview) {
+                        lunar_landscape(ui.painter(), rect);
+                    }
                 }
                 ui.vertical(|ui| {
                     if width > 620.0 {
@@ -751,6 +755,12 @@ impl Dashboard {
                             }
                             if ui.button("Voice setup").clicked() {
                                 self.select_tab(Tab::Voice);
+                            }
+                            if ui
+                                .add(egui::Button::new(RichText::new("Setup wizard").size(12.0).color(ink())))
+                                .clicked()
+                            {
+                                self.open_wizard();
                             }
                             let diag_busy = self.workers.iter().any(|w| w.source == "diagnostics");
                             if ui
@@ -858,30 +868,11 @@ impl Dashboard {
     }
 
     pub(super) fn lunar_ollama_picker(&mut self, ui: &mut egui::Ui) {
-        egui::CollapsingHeader::new("Browse Ollama vision models")
+        egui::CollapsingHeader::new("Browse Ollama models (categorized)")
             .id_salt("lunar-ollama-library")
+            .default_open(true)
             .show(ui, |ui| {
-                let columns = (ui.available_width() / 270.0).floor().clamp(1.0, 3.0) as usize;
-                for row in provider_catalog::OLLAMA_VISION_MODELS.chunks(columns) {
-                    ui.columns(columns, |cols| {
-                        for (col, &(tag, label, note)) in cols.iter_mut().zip(row) {
-                            col.push_id(tag, |ui| {
-                                panel().show(ui, |ui| {
-                                    ui.set_min_width(ui.available_width());
-                                    ui.label(RichText::new(label).strong().color(ink()));
-                                    ui.label(RichText::new(note).size(11.0).color(dim()));
-                                    let selected = self.model == tag;
-                                    if ui
-                                        .selectable_label(selected, if selected { "Selected" } else { "Select model" })
-                                        .clicked()
-                                    {
-                                        self.model = tag.into();
-                                    }
-                                });
-                            });
-                        }
-                    });
-                }
+                self.render_ollama_catalog(ui);
             });
     }
 
@@ -1951,6 +1942,9 @@ impl Dashboard {
                                         true,
                                     );
                                     ui.horizontal_wrapped(|ui| {
+                                        if ui.add_enabled(idle, button("Run Setup Wizard")).clicked() {
+                                            self.open_wizard();
+                                        }
                                         if ui.add_enabled(idle, egui::Button::new("Balanced")).clicked() {
                                             self.mod_ocr = true;
                                             self.mod_tts = true;

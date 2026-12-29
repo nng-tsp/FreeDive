@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Regenerate the reviewed video and compact UI loop from canonical Blood source.
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+OUT="$ROOT/assets/bloodshot"
+STAGE="$(mktemp -d "$ROOT/.tools/lunar-export.XXXXXX")"
+trap 'rm -rf "$STAGE"' EXIT
+"$ROOT/scripts/bloodshot" verify freedive_lunar
+"$ROOT/scripts/bloodshot" render freedive_lunar "$STAGE/lunar-orbit.mp4" \
+    --size 960x540 --scale 1 --fps 24 --shutter-samples 1 --no-audio --loop
+ffmpeg -hide_banner -loglevel error -y -i "$STAGE/lunar-orbit.mp4" \
+    -vf 'fps=12,crop=400:200:280:120,scale=240:120:flags=lanczos,format=rgba,colorkey=0x06090e:0.02:0.01' \
+    -frames:v 48 -f rawvideo "$STAGE/lunar-orbit.rgba"
+[[ "$(wc -c < "$STAGE/lunar-orbit.rgba")" -eq 5529600 ]] || { echo 'Unexpected animation size; existing assets preserved.' >&2; exit 1; }
+ffmpeg -hide_banner -loglevel error -y -i "$STAGE/lunar-orbit.mp4" -frames:v 1 "$STAGE/lunar-poster.png"
+for name in lunar-orbit.mp4 lunar-orbit.rgba lunar-poster.png; do
+    mv "$STAGE/$name" "$OUT/$name"
+done
+printf 'Lunar assets updated. Rebuild FreeDive to embed the new loop.\n'

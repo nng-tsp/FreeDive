@@ -1831,18 +1831,26 @@ def _warmup_models_serial(stt_spec: str) -> None:
         if stt_spec == "parakeet:v2":
             from .audio import sherpa_local
 
-            concrete = sherpa_local._resolve_concrete_engine()
-            with sherpa_local._RECOGNIZER_LOCK:
-                already = concrete in sherpa_local._RECOGNIZERS or sherpa_local._WARMUP_STARTED
-                if not already:
-                    sherpa_local._WARMUP_STARTED = True
-            if not already:
+            if sherpa_local.active_engine() == "tinyasr":
+                from .audio import tinyasr_local
+
                 try:
-                    sherpa_local.get_recognizer(concrete)
+                    tinyasr_local.ensure_loaded()
                 except Exception as exc:  # noqa: BLE001
-                    with sherpa_local._RECOGNIZER_LOCK:
-                        sherpa_local._WARMUP_STARTED = False
-                    sherpa_local._log(f"[stt] warmup error: {type(exc).__name__}: {exc}")
+                    sherpa_local._log(f"[stt] warmup error: tinyasr: {type(exc).__name__}: {exc}")
+            else:
+                concrete = sherpa_local._resolve_concrete_engine()
+                with sherpa_local._RECOGNIZER_LOCK:
+                    already = concrete in sherpa_local._RECOGNIZERS or sherpa_local._WARMUP_STARTED
+                    if not already:
+                        sherpa_local._WARMUP_STARTED = True
+                if not already:
+                    try:
+                        sherpa_local.get_recognizer(concrete)
+                    except Exception as exc:  # noqa: BLE001
+                        with sherpa_local._RECOGNIZER_LOCK:
+                            sherpa_local._WARMUP_STARTED = False
+                        sherpa_local._log(f"[stt] warmup error: {type(exc).__name__}: {exc}")
 
         from . import ocr_local
 

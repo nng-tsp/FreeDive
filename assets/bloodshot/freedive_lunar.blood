@@ -1,0 +1,71 @@
+/// FreeDive Lunar. A silent four-second moon-and-orbit loop; no external assets.
+namespace bloodshot.freedive_lunar
+
+priv const NIGHT: ui.Color = ui.Color.srgb(6u8, 9u8, 14u8, 1.0)
+priv const SKY: ui.Color = ui.Color.srgb(104u8, 199u8, 240u8, 1.0)
+priv const SLATE: ui.Color = ui.Color.srgb(28u8, 49u8, 68u8, 1.0)
+priv const PALE: ui.Color = ui.Color.srgb(226u8, 236u8, 245u8, 1.0)
+
+priv fn disc(mut view: ui.View<bloodshot.PreviewMsg>, key: str, rect: ui.Rect, ink: ui.Color) {
+    let _ = bloodshot.draw_panel(mut view, key, rect,
+        bloodshot.PanelSpec { radius: rect.w * 0.5, fill: ink })
+}
+
+@derive(Copy)
+pub struct Lunar { pub title_width: f32 }
+
+impl bloodshot.Painter for Lunar {
+    fn draw(r: Lunar, sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+        let angle = bloodshot.secs(sample.t_ns) * 1.57079632679
+        let root = v.style(ui.Style { bg: .Some(NIGHT) })
+        v.stack("lunar", ui.Box { style: root, w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut v =>
+            // Sparse fixed stars avoid temporal noise and remain identical across seeks.
+            for i in 0..28 {
+                let x = 70.0 + ((i * 137) % 820).to_f32()
+                let y = 65.0 + ((i * 83) % 395).to_f32()
+                disc(mut v, "star$i", ui.Rect.new(x, y, 2.0, 2.0), SLATE)
+            }
+            for i in 0..96 {
+                let a = i.to_f32() * 0.06544984695
+                let x = 480.0 + std.f32.cos(a) * 132.0
+                let y = 220.0 + std.f32.sin(a) * 82.0
+                disc(mut v, "orbit$i", ui.Rect.new(x, y, 1.5, 1.5), SLATE)
+            }
+            disc(mut v, "moon", ui.Rect.new(436.0, 176.0, 88.0, 88.0), PALE)
+            disc(mut v, "shadow", ui.Rect.new(455.0, 164.0, 84.0, 84.0), NIGHT)
+            for i in 0..12 {
+                let a = angle - i.to_f32() * 0.025
+                let x = 480.0 + std.f32.cos(a) * 132.0
+                let y = 220.0 + std.f32.sin(a) * 82.0
+                let ink = bloodshot.mix_color(SKY, NIGHT, i.to_f32() / 12.0)
+                disc(mut v, "traveller$i", ui.Rect.new(x - 2.5, y - 2.5, 5.0, 5.0), ink)
+            }
+            bloodshot.draw_text(mut v, mut stage, "title", "F R E E D I V E",
+                bloodshot.TextSpec { x: 480.0 - r.title_width * 0.5, y: 344.0,
+                    size_pt: 24.0, face: ui.FACE_MEDIUM, ink: PALE })
+        }
+    }
+}
+
+priv fn film() -> bloodshot.Scene<Lunar> needs { bloodshot.TextHost } fails { bloodshot.Error } {
+    let seq = bloodshot.Seq.new()
+    let _ = seq.beat("Lunar orbit")
+    seq.seek(bloodshot.ms(4000))
+    bloodshot.Scene<Lunar> {
+        title: "FreeDive Lunar", duration_ns: bloodshot.ms(4000), tl: seq.compile_timeline()?
+        spec: bloodshot.CanvasSpec.hd1080p60()
+        rig: Lunar { title_width: bloodshot.exact_advance("F R E E D I V E", 24.0, ui.FACE_MEDIUM) }
+        audio: []
+    }
+}
+
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost } {
+        let params = try { bloodshot.FilmParams.parse(std.os.args())? } catch { e => return cli.report(e) }
+        try {
+            params.apply_cli_overrides()?
+            let .Some(opts) = params.finish()? else { return 0u8 }
+            bloodshot.run_scene_cli(film()?, opts)
+        } catch { e => { std.sys.Stdio.eprintln("FreeDive Lunar: ${e.detail}"); 1u8 } }
+    }
+}

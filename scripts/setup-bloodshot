@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Install a pinned, project-local Bloodshot authoring environment on Linux x86_64.
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+STUDIO="$ROOT/.tools/bloodshot"
+REV=d6b6e12f60047de4d49b16e6f19fad0795b903d5
+[[ "$(uname -sm)" == 'Linux x86_64' ]] || { echo 'This setup script supports Linux x86_64.' >&2; exit 1; }
+mkdir -p "$ROOT/.tools"
+if [[ ! -d "$STUDIO" ]]; then
+    git clone https://github.com/anomalyco/bloodshot.git "$STUDIO"
+    git -C "$STUDIO" checkout --detach "$REV"
+elif [[ "$(git -C "$STUDIO" rev-parse HEAD)" != "$REV" ]]; then
+    echo 'Existing Bloodshot checkout differs from the pinned revision; leaving it untouched.' >&2
+    exit 1
+fi
+export WGPU_HOME="$ROOT/.tools/wgpu-29"
+if [[ ! -s "$WGPU_HOME/lib/libwgpu_native.a" ]]; then
+    archive="$(mktemp)"
+    trap 'rm -f "$archive"' EXIT
+    curl -fL --retry 2 https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-linux-x86_64-release.zip -o "$archive"
+    printf '%s  %s\n' 95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a "$archive" | sha256sum -c -
+    mkdir -p "$WGPU_HOME"
+    unzip -q -o "$archive" -d "$WGPU_HOME"
+fi
+"$STUDIO/scripts/bloodshot" setup --no-oidn
+printf '\nReady: %s/scripts/bloodshot help\n' "$ROOT"

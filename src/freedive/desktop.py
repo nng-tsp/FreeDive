@@ -43,7 +43,7 @@ CLOUD_CATALOG_VENDORS = {
 }
 HUD_POSITIONS = ("top-left", "top-center", "top-right", "bottom-left", "bottom-center", "bottom-right")
 DEFAULT_HUD_POSITION = "top-center"
-STT_ENGINES = ("auto", "parakeet_v3", "parakeet_v2", "sensevoice", "moonshine_v2", "whisper_small_en", "hex_local")
+STT_ENGINES = ("auto", "parakeet_v3", "parakeet_v2", "tinyasr", "sensevoice", "moonshine_v2", "whisper_small_en", "hex_local")
 DEFAULT_STT_ENGINE = "parakeet_v2"
 DEFAULT_TTS_VOICE = "af_heart"
 DEFAULT_TTS_SPEED = 1.05
@@ -324,6 +324,10 @@ def settings(req):
         if stt_engine not in STT_ENGINES:
             raise UserError("Invalid speech engine")
         prefs["stt_engine"] = stt_engine
+        if "onboarding_done" in req:
+            prefs["onboarding_done"] = bool(req["onboarding_done"])
+        elif "onboarding_done" in existing:
+            prefs["onboarding_done"] = bool(existing["onboarding_done"])
         atomic(desktop_path, "".join(f"{k} = {json.dumps(v)}\n" for k, v in prefs.items()))
 
 
@@ -884,13 +888,25 @@ def session(req, standby=False):
         hidden.add(req_key)
     hidden_sorted = sorted(hidden, key=len, reverse=True)
 
+    _stt_names = {
+        "tinyasr": "TinyASR",
+        "parakeet_v2": "Parakeet-TDT v2",
+        "parakeet_v3": "Parakeet-TDT v3",
+        "sensevoice": "SenseVoice",
+        "moonshine_v2": "Moonshine v2",
+        "whisper_small_en": "Whisper small.en",
+        "hex_local": "Hex",
+        "auto": "Auto Hybrid STT",
+    }
+    stt_label = _stt_names.get(env.get("FREEDIVE_STT_ENGINE", DEFAULT_STT_ENGINE), "Local STT")
+
     def _emit_prewarm_state():
         both_done = stt_done.is_set() and ocr_done.is_set()
         if both_done:
             if stt_ok_flag and ocr_ok_flag:
-                label = "Engine hot · Parakeet + RapidOCR ready"
+                label = f"Engine hot · {stt_label} + RapidOCR ready"
             elif stt_ok_flag:
-                label = "Engine hot · Ready for instant launch"
+                label = f"Engine hot · {stt_label} ready"
             else:
                 label = "Brain hot · Models load on demand"
             emit(prewarm={"stage": "ready", "pct": 1.0, "label": label,
@@ -900,19 +916,19 @@ def session(req, standby=False):
             if stt_downloading and not stt_done.is_set():
                 pct = 0.55 + (0.30 * (stt_dl_pct or 0) / 100.0)
                 label = (
-                    f"Downloading local speech model ({stt_dl_pct}%)…"
+                    f"Downloading {stt_label} ({stt_dl_pct}%)…"
                     if stt_dl_pct is not None
-                    else "Downloading local speech model (first run)…"
+                    else f"Downloading {stt_label} (first run)…"
                 )
             elif stt_done.is_set():
                 pct = 0.86
                 label = "Warming RapidOCR…"
             elif ocr_done.is_set():
                 pct = 0.86
-                label = "Warming Parakeet-TDT speech engine…"
+                label = f"Warming {stt_label} speech engine…"
             else:
                 pct = 0.70
-                label = "Warming Parakeet-TDT & RapidOCR…"
+                label = f"Warming {stt_label} & RapidOCR…"
             emit(prewarm={"stage": "stt", "pct": round(pct, 2), "label": label,
                           "pipewire": pw_ok_flag, "brain": brain_ok.is_set(),
                           "stt": stt_ok_flag, "ocr": ocr_ok_flag, "tts": tts_ok_flag})
@@ -1599,20 +1615,23 @@ def main():
         if "?" in req["url"] or "#" in req["url"]:
             raise UserError("Unexpected query string")
     if action == "init":
-        from . import mark_terminal_velocity_healthy, reporter, updater
+        from . import local_runtime, mark_terminal_velocity_healthy, reporter, updater
         mark_terminal_velocity_healthy()
         cfg = load_config()
         saved = load_desktop_prefs()
         name, _, model = cfg.provider.partition(":")
         codex_state = codex_auth_status()
+        hw_info = local_runtime.detect_hardware()
         from .audio import aec_local, hex_local, tts_local, turn_local
         emit(settings={"provider": name, "model": model, "url": DEFAULT_BASE_URLS.get(name, ""),
                        "hud_position": DEFAULT_HUD_POSITION, "stt_engine": DEFAULT_STT_ENGINE,
                        "include_overlay_in_screenshots": True,
+                       "onboarding_done": bool(saved.get("onboarding_done", bool(saved))),
                        "stt_cleanup": True, "stt_vocab": "",
                        "tts_voice": DEFAULT_TTS_VOICE, "tts_speed": DEFAULT_TTS_SPEED,
                        **MODULE_DEFAULTS, **LIVE_DEFAULTS, **saved,
                        "threshold": cfg.vad_threshold},
+             local_hardware=hw_info,
              tts_status=tts_local.status(),
              hex_status=hex_local.status(probe_api=bool(shutil.which("hex"))),
              smart_turn_status=turn_local.status(),

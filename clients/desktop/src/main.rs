@@ -3,7 +3,9 @@
 mod cursors;
 mod icons;
 mod lunar;
+mod lunar_art;
 mod provider_catalog;
+mod wizard;
 use eframe::egui::{self, Color32, RichText, Vec2};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -53,6 +55,7 @@ const SPLASH_STARS: &[(f32, f32, f32, u8)] = &[
 ];
 
 struct ThemeTextures {
+    lunar_art: lunar_art::LunarArt,
     splash_logo: egui::TextureHandle,
     emblem: egui::TextureHandle,
     icons: icons::IconAtlas,
@@ -69,6 +72,7 @@ impl ThemeTextures {
             )
         };
         Self {
+            lunar_art: lunar_art::LunarArt::default(),
             splash_logo: load_tex("freedive_splash_logo", [512, 512], SPLASH_LOGO_RGBA),
             emblem: load_tex("freedive_emblem", [128, 128], EMBLEM_RGBA),
             icons: icons::IconAtlas::load(ctx),
@@ -411,6 +415,7 @@ const STT_ENGINES: &[(&str, &str, &str)] = &[
     ("auto", "Auto Hybrid (Recommended)", "Fast primary engine with high-accuracy fallback"),
     ("parakeet_v3", "Parakeet-TDT v3 (25 langs)", "NVIDIA Parakeet-TDT 0.6B v3 int8"),
     ("parakeet_v2", "Parakeet-TDT v2 (English)", "NVIDIA Parakeet-TDT 0.6B v2 int8"),
+    ("tinyasr", "TinyASR (35 MB · 75 langs)", "Ultra-light INT4 Rust STT with 75-language support & context biasing"),
     ("sensevoice", "SenseVoice", "Fast multilingual transcription"),
     ("moonshine_v2", "Moonshine v2", "Lowest-latency English transcription"),
     ("whisper_small_en", "Whisper small.en", "Higher-accuracy English transcription"),
@@ -752,6 +757,8 @@ struct Dashboard {
     report: ReportState,
     local_hw: LocalHardwareInfo,
     local_models: Vec<LocalModelEntry>,
+    onboarding_done: bool,
+    wizard: wizard::WizardState,
     local_download: LocalDownloadState,
     local_download_child: Option<HelperChild>,
     local_server_running: bool,
@@ -823,13 +830,20 @@ impl Dashboard {
         style.visuals.extreme_bg_color = lunar::color(SUBCARD);
         style.visuals.faint_bg_color = lunar::color(PANEL);
         style.visuals.widgets.noninteractive.bg_fill = lunar::color(PANEL);
+        style.visuals.widgets.noninteractive.weak_bg_fill = lunar::color(PANEL);
         style.visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0_f32, lunar::color(BORDER));
         style.visuals.widgets.inactive.bg_fill = lunar::color(Color32::from_rgb(26, 37, 53));
+        style.visuals.widgets.inactive.weak_bg_fill = lunar::color(Color32::from_rgb(26, 37, 53));
         style.visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, lunar::color(BORDER));
         style.visuals.widgets.hovered.bg_fill = lunar::color(Color32::from_rgb(31, 47, 68));
+        style.visuals.widgets.hovered.weak_bg_fill = lunar::color(Color32::from_rgb(31, 47, 68));
         style.visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, lunar::color(SKY_SOFT));
         style.visuals.widgets.active.bg_fill = lunar::color(SKY_TINT);
+        style.visuals.widgets.active.weak_bg_fill = lunar::color(SKY_TINT);
         style.visuals.widgets.active.bg_stroke = egui::Stroke::new(1.2_f32, lunar::color(SKY));
+        style.visuals.widgets.open.bg_fill = lunar::color(Color32::from_rgb(26, 37, 53));
+        style.visuals.widgets.open.weak_bg_fill = lunar::color(Color32::from_rgb(26, 37, 53));
+        style.visuals.widgets.open.bg_stroke = egui::Stroke::new(1.0_f32, lunar::color(SKY_SOFT));
         style.visuals.selection.bg_fill = lunar::color(SKY_TINT);
         style.visuals.selection.stroke = egui::Stroke::new(1.0_f32, lunar::color(SKY_SOFT));
         style.spacing.item_spacing = Vec2::new(10., 11.);
@@ -925,6 +939,8 @@ impl Dashboard {
             report: ReportState::default(),
             local_hw: LocalHardwareInfo::default(),
             local_models: vec![],
+            onboarding_done: true,
+            wizard: wizard::WizardState::default(),
             local_download: LocalDownloadState::default(),
             local_download_child: None,
             local_server_running: false,
@@ -1155,6 +1171,7 @@ impl Dashboard {
             "include_overlay_in_screenshots":self.include_overlay_in_screenshots,"device":self.device,
             "normalize":self.normalize,"ptt":self.ptt,"threshold":self.threshold,
             "hud_position":self.hud_position,"stt_engine":self.stt_engine,
+            "onboarding_done":self.onboarding_done,
             "stt_cleanup":self.stt_cleanup,"stt_vocab":self.stt_vocab.trim(),
             "mod_ocr":self.mod_ocr,"mod_tts":self.mod_tts,
             "tts_voice":self.tts_voice,"tts_speed":self.tts_speed,
@@ -1698,6 +1715,11 @@ impl Dashboard {
                 self.cursor = cfg.get("cursor") != Some(&Value::Bool(false));
                 self.include_overlay_in_screenshots =
                     cfg.get("include_overlay_in_screenshots") != Some(&Value::Bool(false));
+                let ob_done = cfg.get("onboarding_done") != Some(&Value::Bool(false));
+                self.onboarding_done = ob_done;
+                if !ob_done && !self.wizard.open {
+                    self.open_wizard();
+                }
                 self.ptt = cfg.get("ptt") != Some(&Value::Bool(false));
                 self.hud_position = cfg
                     .get("hud_position")
@@ -2277,7 +2299,7 @@ impl Dashboard {
                 ui.add_space(6.0);
                 ui.label(
                     RichText::new(
-                        "Voice stays local on your machine via Parakeet-TDT. Screen frames and transcripts go only to your chosen planner.",
+                        "Voice stays 100% local on your machine. Screen frames and transcripts go only to your chosen planner.",
                     )
                     .size(12.5)
                     .color(lunar::color(MUTED)),
@@ -2338,6 +2360,12 @@ impl Dashboard {
                     {
                         self.request("diagnostics");
                     }
+                    if ui
+                        .add(secondary_btn("Setup Wizard").min_size(Vec2::new(118.0, 36.0)))
+                        .clicked()
+                    {
+                        self.open_wizard();
+                    }
                     ui.add_space(6.0);
                     egui::Frame::new()
                         .fill(lunar::color(SUBCARD))
@@ -2373,16 +2401,26 @@ impl Dashboard {
         } else {
             self.device.as_str()
         };
+        let stt_short = match self.stt_engine.as_str() {
+            "tinyasr" => "TinyASR",
+            "parakeet_v3" => "Parakeet v3",
+            "parakeet_v2" => "Parakeet v2",
+            "sensevoice" => "SenseVoice",
+            "moonshine_v2" => "Moonshine v2",
+            "whisper_small_en" => "Whisper",
+            "hex_local" => "Hex",
+            _ => "Auto STT",
+        };
         let (stt_text, stt_col) = if self.live_mode {
-            ("Live Stream · API", lunar::color(SKY))
+            ("Live Stream · API".to_owned(), lunar::color(SKY))
         } else if self.provider == "chatgpt" {
-            ("ChatGPT · Turn-based", lunar::color(OK_MINT))
+            ("ChatGPT · Turn-based".to_owned(), lunar::color(OK_MINT))
         } else if self.stt_ready || self.ready {
-            ("Parakeet-TDT v2 · Hot", lunar::color(OK_MINT))
+            (format!("{stt_short} · Hot"), lunar::color(OK_MINT))
         } else if self.standby.is_some() {
-            ("Warming Parakeet…", lunar::color(SKY))
+            (format!("Warming {stt_short}…"), lunar::color(SKY))
         } else {
-            ("Loads on start", lunar::color(MUTED))
+            ("Loads on start".to_owned(), lunar::color(MUTED))
         };
         let (wl_text, wl_col) = if self.capture {
             ("ScreenCast live", lunar::color(OK_MINT))
@@ -2399,12 +2437,12 @@ impl Dashboard {
                     mic_name,
                     if self.pw_ready { lunar::color(OK_MINT) } else { lunar::color(MUTED) },
                 );
-                readiness_tile(&mut cols[1], "SPEECH ENGINE", stt_text, stt_col);
+                readiness_tile(&mut cols[1], "SPEECH ENGINE", &stt_text, stt_col);
                 readiness_tile(&mut cols[2], "DISPLAY", wl_text, wl_col);
             });
         } else {
             readiness_tile(ui, "AUDIO", mic_name, if self.pw_ready { lunar::color(OK_MINT) } else { lunar::color(MUTED) });
-            readiness_tile(ui, "SPEECH ENGINE", stt_text, stt_col);
+            readiness_tile(ui, "SPEECH ENGINE", &stt_text, stt_col);
             readiness_tile(ui, "DISPLAY", wl_text, wl_col);
         }
 
@@ -2935,42 +2973,12 @@ impl Dashboard {
             if self.provider == "ollama" {
                 ui.add_space(4.0);
                 ui.label(
-                    RichText::new("Ollama Vision Library (all hardware tiers)")
+                    RichText::new("Ollama Model Library (categorized & matched to your PC)")
                         .size(12.0)
                         .strong()
                         .color(lunar::color(SKY_SOFT)),
                 );
-                let active_ollama = provider_catalog::OLLAMA_VISION_MODELS
-                    .iter()
-                    .find(|m| m.0 == self.model.trim())
-                    .copied();
-                ui.horizontal_wrapped(|ui| {
-                    if lunar::active() {
-                        self.lunar_ollama_picker(ui);
-                    } else {
-                    egui::ComboBox::from_id_salt("ollama_vision_library")
-                        .width(340.)
-                        .selected_text(
-                            active_ollama
-                                .map(|m| m.1)
-                                .unwrap_or("Pick a vision model to select or pull…"),
-                        )
-                        .show_ui(ui, |ui| {
-                            for &(tag, label, note) in provider_catalog::OLLAMA_VISION_MODELS {
-                                ui.selectable_value(&mut self.model, tag.into(), format!("{label} — {note}"));
-                            }
-                        });
-                    }
-                    let can_pull = !self.model.trim().is_empty() && !self.local_download.active;
-                    if ui.add_enabled(can_pull, secondary_btn("Pull in Ollama")).clicked() {
-                        let tag = self.model.trim().to_owned();
-                        let url = self.url.trim().to_owned();
-                        self.local_request("local_ollama_pull", json!({"model_id": tag, "url": url}));
-                    }
-                });
-                if let Some((_, _, note)) = active_ollama {
-                    ui.label(RichText::new(note).size(11.5).color(lunar::color(MUTED)));
-                }
+                self.render_ollama_catalog(ui);
             }
         });
         card(ui, |ui| {
@@ -3106,6 +3114,9 @@ impl Dashboard {
             ui.horizontal_wrapped(|ui| {
                 if ui.add_enabled(idle, primary("Save settings")).clicked() {
                     self.request("settings");
+                }
+                if ui.add_enabled(idle, secondary_btn("Run Setup Wizard")).clicked() {
+                    self.open_wizard();
                 }
                 if ui.add_enabled(idle, secondary_btn("Test connection")).clicked() {
                     self.request("test");
@@ -3378,7 +3389,7 @@ impl Dashboard {
                 ui,
                 "AUDIO CAPTURE",
                 "Microphone & voice gate",
-                "Local PipeWire input routed through Silero VAD and Parakeet-TDT.",
+                "Local PipeWire input routed through Silero VAD and your chosen offline speech engine.",
             );
             ui.add_space(4.0);
             ui.label(RichText::new("Input source").size(12.0).color(lunar::color(MUTED)));
@@ -4405,7 +4416,7 @@ impl Dashboard {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
                     status_pill(
                         ui,
-                        &format!("{enabled_count} / 17 enabled"),
+                        &format!("{enabled_count} / 24 enabled"),
                         if enabled_count > 0 { lunar::color(OK_MINT) } else { lunar::color(MUTED) },
                         lunar::color(SUBCARD),
                     );
@@ -4418,6 +4429,9 @@ impl Dashboard {
             ui.horizontal_wrapped(|ui| {
                 if ui.add_enabled(idle, primary("Save settings")).clicked() {
                     self.request("settings");
+                }
+                if ui.add_enabled(idle, secondary_btn("Run Setup Wizard")).clicked() {
+                    self.open_wizard();
                 }
                 if ui.add_enabled(idle, secondary_btn("Enable standard")).clicked() {
                     self.mod_ocr = true;
@@ -5987,10 +6001,19 @@ impl Dashboard {
                 // Bottom live subsystem warm-up deck (visible throughout all 10s).
                 // Ready for future intro video playback in assets/theme/intro.mp4 while these warm up.
                 let dock_y = (center.y + 152.0).min(rect.bottom() - 96.0);
+                let stt_chip = match self.stt_engine.as_str() {
+                    "tinyasr" => "TinyASR STT",
+                    "sensevoice" => "SenseVoice STT",
+                    "moonshine_v2" => "Moonshine STT",
+                    "whisper_small_en" => "Whisper STT",
+                    "hex_local" => "Hex STT",
+                    "auto" => "Auto STT",
+                    _ => "Parakeet STT",
+                };
                 let chips = [
                     ("PipeWire", self.pw_ready),
                     ("Voice Brain", self.brain_ready),
-                    ("Parakeet STT", self.stt_ready),
+                    (stt_chip, self.stt_ready),
                     ("RapidOCR", self.ocr_ready),
                 ];
                 let chip_w = 102.0_f32;
@@ -6206,6 +6229,10 @@ impl eframe::App for Dashboard {
             if !self.splash_done {
                 ctx.request_repaint_after(Duration::from_millis(33));
             }
+            return;
+        }
+        if self.wizard.open {
+            self.render_wizard(ctx);
             return;
         }
         // Global keyboard shortcuts (never steal input while a text box has focus)

@@ -71,6 +71,7 @@ STT_ENGINE_CHOICES = (
     "auto",
     "parakeet_v3",
     "parakeet_v2",
+    "tinyasr",
     "sensevoice",
     "moonshine_v2",
     "whisper_small_en",
@@ -259,7 +260,7 @@ def resolve_auto_engines() -> tuple[str, str | None]:
 
 def _resolve_concrete_engine(engine: str | None = None) -> str:
     choice = normalize_engine_name(engine if engine is not None else active_engine())
-    if choice in ("auto", "hex_local"):
+    if choice in ("auto", "hex_local", "tinyasr"):
         return resolve_auto_engines()[0]
     return choice
 
@@ -269,6 +270,10 @@ def models_ready(engine: str | None = None) -> bool:
     if choice == "hex_local":
         from . import hex_local
         if _nonempty_file(silero_path()) and hex_local.is_api_running(timeout_s=0.3):
+            return True
+    if choice == "tinyasr":
+        from . import tinyasr_local
+        if _nonempty_file(silero_path()) and tinyasr_local.is_cached():
             return True
     concrete = _resolve_concrete_engine(engine)
     return _nonempty_file(silero_path()) and engine_cached(concrete)
@@ -1021,6 +1026,17 @@ def transcribe_samples(
                 stt_ms += fb_ms
         except Exception as exc:  # noqa: BLE001
             _log(f"[stt:hex] unavailable ({exc}) -> falling back to auto")
+            raw, stt_ms = _transcribe_auto(padded, dur_s)
+    elif selected == "tinyasr":
+        from . import tinyasr_local
+        try:
+            raw, stt_ms = tinyasr_local.transcribe_samples(padded, sample_rate=SAMPLE_RATE)
+            if not raw and dur_s >= 0.35:
+                _log("[stt:tinyasr] empty transcript -> falling back to auto")
+                raw, fb_ms = _transcribe_auto(padded, dur_s)
+                stt_ms += fb_ms
+        except Exception as exc:  # noqa: BLE001
+            _log(f"[stt:tinyasr] unavailable ({exc}) -> falling back to auto")
             raw, stt_ms = _transcribe_auto(padded, dur_s)
     elif selected == "auto":
         raw, stt_ms = _transcribe_auto(padded, dur_s)

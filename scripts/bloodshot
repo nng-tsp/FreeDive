@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Project-local authoring bridge; never loaded by the FreeDive runtime.
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+STUDIO="$ROOT/.tools/bloodshot"
+if [[ ! -x "$STUDIO/scripts/bloodshot" ]]; then
+    echo "Bloodshot is not installed. Run scripts/setup-bloodshot." >&2
+    exit 1
+fi
+export WGPU_HOME="${WGPU_HOME:-$ROOT/.tools/wgpu-29}"
+if [[ "${BLOODSHOT_SOFTWARE:-0}" == 1 ]]; then
+    DRIVER="$ROOT/.tools/software-vulkan/usr/share/vulkan/icd.d/lvp_icd.json"
+    [[ -f "$DRIVER" ]] || { echo 'Software Vulkan is not installed; see assets/bloodshot/README.md.' >&2; exit 1; }
+    export VK_DRIVER_FILES="$DRIVER"
+    export LD_LIBRARY_PATH="$ROOT/.tools/software-vulkan/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+fi
+cmp -s "$ROOT/assets/bloodshot/freedive_lunar.blood" "$STUDIO/src/examples/flagship/freedive_lunar.blood" ||
+    cp "$ROOT/assets/bloodshot/freedive_lunar.blood" "$STUDIO/src/examples/flagship/freedive_lunar.blood"
+cd "$STUDIO"
+if [[ $# == 0 ]]; then set -- help; fi
+exec ./scripts/bloodshot "$@"
