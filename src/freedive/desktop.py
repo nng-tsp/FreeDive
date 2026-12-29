@@ -9,6 +9,7 @@ import os
 import re
 import secrets
 import select
+import shutil
 import signal
 import socket
 import subprocess
@@ -328,39 +329,42 @@ def settings(req):
 
 def devices():
     seen: list[str] = []
-    try:
-        result = subprocess.check_output(["pw-dump"], timeout=4, stderr=subprocess.DEVNULL)
-        for node in json.loads(result):
-            props = (node.get("info") or {}).get("props", {})
-            name = props.get("node.name")
-            if props.get("media.class") == "Audio/Source" and name and name not in seen:
-                seen.append(name)
-                yield name
-    except (OSError, subprocess.SubprocessError, ValueError):
-        pass
+    if shutil.which("pw-dump"):
+        try:
+            result = subprocess.check_output(["pw-dump"], timeout=1.2, stderr=subprocess.DEVNULL)
+            for node in json.loads(result):
+                props = (node.get("info") or {}).get("props", {})
+                name = props.get("node.name")
+                if props.get("media.class") == "Audio/Source" and name and name not in seen:
+                    seen.append(name)
+                    yield name
+        except (OSError, subprocess.SubprocessError, ValueError):
+            pass
     if seen:
         return
-    try:
-        result = subprocess.check_output(["pactl", "list", "short", "sources"], timeout=3, stderr=subprocess.DEVNULL, text=True)
-        for line in result.splitlines():
-            parts = line.split("\t")
-            if len(parts) >= 2 and parts[1] and not parts[1].endswith(".monitor") and parts[1] not in seen:
-                seen.append(parts[1])
-                yield parts[1]
-    except (OSError, subprocess.SubprocessError, ValueError):
-        pass
+    if shutil.which("pactl"):
+        try:
+            result = subprocess.check_output(["pactl", "list", "short", "sources"], timeout=1.0, stderr=subprocess.DEVNULL, text=True)
+            for line in result.splitlines():
+                parts = line.split("\t")
+                if len(parts) >= 2 and parts[1] and not parts[1].endswith(".monitor") and parts[1] not in seen:
+                    seen.append(parts[1])
+                    yield parts[1]
+        except (OSError, subprocess.SubprocessError, ValueError):
+            pass
     if seen:
         return
-    try:
-        result = subprocess.check_output(["arecord", "-L"], timeout=3, stderr=subprocess.DEVNULL, text=True)
-        for line in result.splitlines():
-            if line and not line[0].isspace() and line not in ("null", "default") and line not in seen:
-                seen.append(line)
-                yield line
-                if len(seen) >= 8:
-                    return
-    except (OSError, subprocess.SubprocessError, ValueError):
-        return
+    if shutil.which("arecord"):
+        try:
+            result = subprocess.check_output(["arecord", "-L"], timeout=1.0, stderr=subprocess.DEVNULL, text=True)
+            for line in result.splitlines():
+                if line and not line[0].isspace() and line not in ("null", "default") and line not in seen:
+                    seen.append(line)
+                    yield line
+                    if len(seen) >= 8:
+                        return
+        except (OSError, subprocess.SubprocessError, ValueError):
+            return
 
 
 async def catalog():
@@ -756,8 +760,8 @@ def session(req, standby=False):
     if standby:
         emit(prewarm={"stage": "pipewire", "pct": 0.20, "label": "Checking PipeWire audio & Wayland…",
                       "pipewire": False, "brain": False, "stt": False, "ocr": False, "tts": False})
-        pw_devices = list(devices())
-        pw_ok = bool(pw_devices) or bool(os.environ.get("PIPEWIRE_REMOTE"))
+        # Fast-path audio check so standby brain spawns immediately without blocking on pw-dump.
+        pw_ok = bool(os.environ.get("PIPEWIRE_REMOTE")) or bool(shutil.which("pw-record")) or bool(list(devices()))
         emit(prewarm={"stage": "brain", "pct": 0.42,
                       "label": "Starting voice brain & WebSocket…",
                       "pipewire": pw_ok, "brain": False, "stt": False, "ocr": False, "tts": False})
@@ -1574,7 +1578,7 @@ def main():
                        **MODULE_DEFAULTS, **LIVE_DEFAULTS, **saved,
                        "threshold": cfg.vad_threshold},
              tts_status=tts_local.status(),
-             hex_status=hex_local.status(probe_api=True),
+             hex_status=hex_local.status(probe_api=bool(shutil.which("hex"))),
              smart_turn_status=turn_local.status(),
              aec_status=aec_local.status(),
              update_status=updater.local_status(),
