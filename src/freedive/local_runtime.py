@@ -860,8 +860,23 @@ def _validate_download_url(url: str) -> str:
     return url
 
 
+def _has_hardware_gpu(hw: dict[str, Any]) -> bool:
+    """True when ``detect_hardware()`` found a real hardware GPU (excluding software renderers)."""
+    gpu = str(hw.get("gpu_name") or "").strip().lower()
+    vram = float(hw.get("vram_gb") or 0.0)
+    if not gpu and vram <= 0.0:
+        return False
+    if any(sw in gpu for sw in ("llvmpipe", "swiftshader", "softpipe")):
+        return False
+    return bool(gpu) or vram > 0.0
+
+
 def _resolve_llama_server_asset(http: httpx.Client) -> tuple[str, str]:
-    """Return (asset_name, download_url) for the latest Linux x64 llama.cpp CPU tarball."""
+    """Return (asset_name, download_url) for the latest Linux x64 llama.cpp tarball.
+
+    Prefers Vulkan (broadest AMD/Intel/NVIDIA support) or CUDA for NVIDIA GPUs when
+    a hardware GPU is detected, falling back cleanly to the CPU build.
+    """
     resp = http.get(
         LLAMA_CPP_RELEASES_API,
         headers={"Accept": "application/vnd.github+json", "User-Agent": "FreeDive"},
@@ -871,22 +886,50 @@ def _resolve_llama_server_asset(http: httpx.Client) -> tuple[str, str]:
     releases = resp.json()
     if not isinstance(releases, list):
         raise RuntimeError("Unexpected GitHub releases response")
+
+    hw = detect_hardware()
+    has_gpu = _has_hardware_gpu(hw)
+    gpu_lower = str(hw.get("gpu_name") or "").lower()
+    is_nvidia = "nvidia" in gpu_lower
+
+    vulkan_match: tuple[str, str] | None = None
+    cuda_match: tuple[str, str] | None = None
+    cpu_match: tuple[str, str] | None = None
+
     for rel in releases:
         if not isinstance(rel, dict):
             continue
         for asset in rel.get("assets") or ():
             name = str(asset.get("name") or "")
             url = str(asset.get("browser_download_url") or "")
-            if (
-                name.startswith("llama-")
-                and name.endswith("-bin-ubuntu-x64.tar.gz")
-                and "cuda" not in name
-                and "vulkan" not in name
-                and "sycl" not in name
-                and "openvino" not in name
-                and url
-            ):
-                return name, _validate_download_url(url)
+            if not (name.startswith("llama-") and name.endswith(".tar.gz") and "ubuntu" in name and "x64" in name and url):
+                continue
+            if "sycl" in name or "openvino" in name or "rocm" in name:
+                continue
+            if "vulkan" in name:
+                if vulkan_match is None:
+                    vulkan_match = (name, url)
+            elif "cuda" in name:
+                if cuda_match is None:
+                    cuda_match = (name, url)
+            elif name.endswith("-bin-ubuntu-x64.tar.gz"):
+                if cpu_match is None:
+                    cpu_match = (name, url)
+        if has_gpu and (vulkan_match or (is_nvidia and cuda_match)):
+            break
+        if not has_gpu and cpu_match:
+            break
+
+    chosen: tuple[str, str] | None = None
+    if has_gpu:
+        if vulkan_match is not None:
+            chosen = vulkan_match
+        elif is_nvidia and cuda_match is not None:
+            chosen = cuda_match
+    if chosen is None:
+        chosen = cpu_match
+    if chosen is not None:
+        return chosen[0], _validate_download_url(chosen[1])
     raise RuntimeError("No prebuilt Linux x64 llama-server release asset found")
 
 
@@ -1090,18 +1133,26 @@ class LocalServerManager:
                 "--threads-batch",
                 str(logical_cpus),
                 "--batch-size",
-                "512",
+                "1024",
                 "--ubatch-size",
-                "256",
+                "512",
                 "--parallel",
                 "1",
                 "--flash-attn",
                 "auto",
+                "--cache-type-k",
+                "q8_0",
+                "--cache-type-v",
+                "q8_0",
                 "--cache-reuse",
                 "256",
                 "--ctx-size",
                 str(ctx_size),
+                "--jinja",
+                "--no-webui",
             ]
+            if _has_hardware_gpu(detect_hardware(cache_dir=root)):
+                cmd.extend(["-ngl", "99"])
             child_env = os.environ.copy()
             bin_dir = str(Path(server_bin).resolve().parent)
             prev_ld = child_env.get("LD_LIBRARY_PATH", "")

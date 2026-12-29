@@ -262,8 +262,44 @@ def _clean(line: str) -> str:
     s = line.translate(_SMART).strip()
     s = _PREFIX.sub("", s, count=1)
     s = s.rstrip("`").strip()
-    # click(10, 20) / click 10,20 -> click 10 20
-    s = re.sub(r"^([A-Za-z_]+)\((.*)\)\s*;?$", r"\1 \2", s)
+    # click(10, 20) / click (10, 20) / click [10, 20] / click 10,20 -> click 10 20
+    s = re.sub(r"^([A-Za-z_]+)\s*\((.*)\)\s*;?$", r"\1 \2", s)
+    s = re.sub(r"^([A-Za-z_]+)\s*\[(.*)\]\s*;?$", r"\1 \2", s)
+    s = re.sub(r"^([A-Za-z_]+)\s*[\(\[]([^)\]]*)[\)\]](\s+.*)$", r"\1 \2\3", s)
+    return s
+
+
+def _strip_inline_comment(s: str) -> str:
+    """Strip a trailing `# ...` or `// ...` comment outside quotes, preserving `#N` tags."""
+    quote_ch: str | None = None
+    i = 0
+    n = len(s)
+    while i < n:
+        ch = s[i]
+        if quote_ch is not None:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == quote_ch:
+                quote_ch = None
+            i += 1
+            continue
+        if ch in "\"'":
+            quote_ch = ch
+            i += 1
+            continue
+        if ch.isspace():
+            j = i
+            while j < n and s[j].isspace():
+                j += 1
+            if j < n:
+                if s[j : j + 2] == "//":
+                    return s[:i].rstrip()
+                if s[j] == "#" and not re.match(r"#\d+\b", s[j:]):
+                    return s[:i].rstrip()
+            i = j
+            continue
+        i += 1
     return s
 
 
@@ -387,6 +423,13 @@ def parse_line(
             return x >= 0 and y >= 0
         return 0 <= x < width and 0 <= y < height
 
+    def clamp_pt(x: int, y: int) -> tuple[int, int]:
+        if width is not None and width > 0 and x == width:
+            x = width - 1
+        if height is not None and height > 0 and y == height:
+            y = height - 1
+        return x, y
+
     verb_word = m.group(1)
     if verb == "ink":
         sub = re.match(r"([A-Za-z_]+)\b(.*)$", rest)
@@ -396,14 +439,16 @@ def parse_line(
         verb, rest = sub_verb, sub.group(2).strip()
 
     if verb == "focus" or (verb in {"press", "click", "type", "point"} and rest.startswith("#")):
-        return _element_line(verb, verb_raw, m.group(1), rest, raw, index, elements)
+        return _element_line(verb, verb_raw, m.group(1), _strip_inline_comment(rest), raw, index, elements)
 
     if verb == "point" and re.match(_NUM, rest):
         # Guide mode: show a place (the pointer overlay flies there with a label).
+        rest = _strip_inline_comment(rest)
         pm = re.match(rf"({_NUM})[\s,]+({_NUM})(.*)$", rest, re.S)
         xy = _nums([pm.group(1), pm.group(2)], 2) if pm else None
         if xy is None:
             return bad('point needs X Y: point X Y "label"')
+        xy = list(clamp_pt(xy[0], xy[1]))
         if not in_bounds(*xy):
             return bad(f"point {xy[0]},{xy[1]} outside screenshot")
         label = _label(pm.group(3))
@@ -412,7 +457,7 @@ def parse_line(
         return Command("point_at", {"x": xy[0], "y": xy[1], "label": label}, raw, index)
 
     if verb in INK_VERBS:
-        return draw.parse(verb, verb_word, rest, raw, index, in_bounds, (width, height), elements, Command)
+        return draw.parse(verb, verb_word, _strip_inline_comment(rest), raw, index, in_bounds, (width, height), elements, Command)
 
     if verb in STRING_VERBS:
         quoted = len(rest) >= 2 and rest[0] in "\"'" and rest[-1] == rest[0]
@@ -436,12 +481,14 @@ def parse_line(
                 return bad(error)
         return Command(verb, {"text": text}, raw, index)
 
+    rest = _strip_inline_comment(rest)
     tokens = [t for t in re.split(r"[\s,]+", rest) if t]
 
     if verb in {"move", "double"}:
         xy = _nums(tokens, 2)
         if xy is None:
             return bad(f"{verb} needs X Y") if tokens and re.match(_NUM, tokens[0]) else None
+        xy = list(clamp_pt(xy[0], xy[1]))
         if not in_bounds(*xy):
             return bad(f"point {xy[0]},{xy[1]} outside screenshot")
         return Command(verb, {"x": xy[0], "y": xy[1]}, raw, index)
@@ -450,6 +497,7 @@ def parse_line(
         xy = _nums(tokens, 2)
         if xy is None:
             return bad("click needs X Y") if tokens and re.match(_NUM, tokens[0]) else None
+        xy = list(clamp_pt(xy[0], xy[1]))
         if not in_bounds(*xy):
             return bad(f"point {xy[0]},{xy[1]} outside screenshot")
         button = "right" if verb_raw in {"rightclick", "right_click"} else "left"
@@ -470,6 +518,8 @@ def parse_line(
         v = _nums(tokens, 4)
         if v is None:
             return bad("drag needs X1 Y1 X2 Y2")
+        v[0], v[1] = clamp_pt(v[0], v[1])
+        v[2], v[3] = clamp_pt(v[2], v[3])
         if not (in_bounds(v[0], v[1]) and in_bounds(v[2], v[3])):
             return bad("drag point outside screenshot")
         return Command("drag", {"x1": v[0], "y1": v[1], "x2": v[2], "y2": v[3]}, raw, index)
@@ -478,6 +528,7 @@ def parse_line(
         v = _nums(tokens, 4)
         if v is None:
             return bad("scroll needs X Y DX DY")
+        v[0], v[1] = clamp_pt(v[0], v[1])
         if not in_bounds(v[0], v[1]):
             return bad("scroll point outside screenshot")
         return Command("scroll", {"x": v[0], "y": v[1], "dx": v[2], "dy": v[3]}, raw, index)
@@ -496,6 +547,7 @@ def parse_line(
             return bad("copy needs X Y W H")
         if v[2] < MIN_COPY_PX or v[3] < MIN_COPY_PX:
             return bad(f"copy needs W and H of at least {MIN_COPY_PX}")
+        v[0], v[1] = clamp_pt(v[0], v[1])
         if not in_bounds(v[0], v[1]):
             return bad("copy region starts outside screenshot")
         return Command("copy", {"x": v[0], "y": v[1], "w": v[2], "h": v[3]}, raw, index)
@@ -620,7 +672,7 @@ def grid_to_frame(cmd: Command, width: int, height: int) -> Parsed:
     if cmd.verb in RECT_VERBS:
         a["w"], a["h"] = grid_len_to_px(a["w"], width), grid_len_to_px(a["h"], height)
     if cmd.verb == "circle":
-        a["r"] = grid_len_to_px(a["r"], round((width + height) / 2))
+        a["r"] = grid_len_to_px(a["r"], min(width, height))
     out = Command(cmd.verb, a, cmd.raw, cmd.index, source=cmd.raw)
     out.raw = format_command(out)
     return out
@@ -708,9 +760,14 @@ def coordinate_space(provider, override: str | None = None) -> str:
 def model_space(model: str) -> str:
     """Convention by model id, for adapters that serve many vendors' models."""
     model = model.lower()
-    # Qwen3-VL, Qwen3.5 and Holo3 (H Company's Qwen3.5 fine-tune, e.g.
-    # holo-3.1) point on a 0-1000 grid. Qwen2.5-VL uses pixels.
+    # Qwen3-VL, Qwen3.5, Holo3 (H Company's Qwen3.5 fine-tune, e.g. holo-3.1),
+    # DeepSeek and GLM-4V point on a 0-1000 grid. Qwen2.5-VL uses pixels.
     name = model.rsplit("/", 1)[-1]
-    if re.match(r"(?:qwen3-vl|qwen3\.5|holo-?3(?:\.\d+)?)(?:$|[:-])", name):
+    if ":" in name and not re.match(r"^(?:qwen|holo|deepseek|glm)", name):
+        name = name.split(":", 1)[1]
+    if re.match(
+        r"(?:qwen3[-_]?vl|qwen3\.5|holo-?3(?:\.\d+)?|deepseek|glm-4(?:\.\d+)?v)(?:$|[:\-_])",
+        name,
+    ):
         return NORM1000
     return NORM1000 if "gemini" in model else PIXELS

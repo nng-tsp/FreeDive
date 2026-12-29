@@ -42,10 +42,10 @@ def _is_helium_fallback_error(exc: BaseException) -> str | None:
 def default_thinking(model: str) -> dict | None:
     """Lowest-latency thinking setting for a control loop.
 
-    Gemini 2.x Flash takes `thinkingBudget: 0`; Gemini 3.x Flash (except 3.8)
-    uses `thinkingLevel: minimal`; Gemini 4 models, `gemini-helium`, and
-    `gemini-3.8-flash` reject `minimal` and support `low` as their lowest
-    level. Gemini 2/3 Pro models keep defaults.
+    Gemini 2.x Flash takes `thinkingBudget: 0`; Gemini 2.5 Pro takes
+    `thinkingBudget: 128`; Gemini 3.x Flash (except 3.8) uses
+    `thinkingLevel: minimal`; Gemini 3.x/4.x Pro, Gemini 4 models,
+    `gemini-helium`, and `gemini-3.8-flash` use `thinkingLevel: low`.
     """
     if "helium" in model:
         return {"thinkingLevel": "low"}
@@ -56,6 +56,12 @@ def default_thinking(model: str) -> dict | None:
         if any(tag in model for tag in ("live", "image", "tts", "embedding", "decision")):
             return None
         return {"thinkingLevel": "low"}
+    if "pro" in model:
+        if major >= 3:
+            return {"thinkingLevel": "low"}
+        if major == 2 and minor >= 5:
+            return {"thinkingBudget": 128}
+        return None
     if "flash" not in model:
         return None
     if major < 3:
@@ -98,6 +104,8 @@ def build_payload(messages: list[Message], images: Sequence[Frame], max_tokens: 
         parts = [{"inline_data": {"mime_type": f.mime, "data": f.b64()}} for f in images]
         contents[-1]["parts"] = parts + contents[-1]["parts"]
     gen: dict = {"maxOutputTokens": output_budget(max_tokens, thinking), "temperature": 0.2}
+    if images and any(max(f.width, f.height) >= 1000 for f in images):
+        gen["mediaResolution"] = "MEDIA_RESOLUTION_MEDIUM"
     if thinking:
         gen["thinkingConfig"] = dict(thinking)
     payload: dict = {"contents": contents, "generationConfig": gen}
@@ -142,7 +150,6 @@ class GeminiProvider:
         if not self._key:
             raise ProviderError("no Gemini API key (set GEMINI_API_KEY)")
         global _HELIUM_SKIP_UNTIL
-        url = f"{self.base_url}/models/{self.model}:streamGenerateContent?alt=sse"
         headers = {"x-goog-api-key": self._key, "content-type": "application/json"}
         self.timing = StreamTiming()
         use_fallback = self.model == HELIUM_MODEL and time.monotonic() < _HELIUM_SKIP_UNTIL

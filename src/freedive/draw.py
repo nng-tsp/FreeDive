@@ -67,6 +67,7 @@ DRAW_ALIASES = {
     "badge": "step",
     "eraser": "erase",
     "callout": "card",
+    "underline": "line",
 }
 # Shapes that also take `#N` (an element of the turn's table) instead of a place.
 ELEMENT_SHAPES = {"box", "highlight", "circle", "ellipse", "arrow", "step", "label", "card", "answer"}
@@ -391,12 +392,20 @@ def parse(verb: str, verb_word: str, rest: str, raw: str, index: int, in_bounds,
                 return bad(_NEEDS["answer"])
         if verb in ("box", "highlight", "ellipse") or verb == "erase" and n == 4:
             x, y, bw, bh = nums
+            if w is not None and w > 0 and x == w:
+                x = w - 1
+            if h is not None and h > 0 and y == h:
+                y = h - 1
             if not inside(x, y):
                 return bad(f"{verb} corner {x},{y} outside screenshot")
             if bw <= 0 or bh <= 0:
                 return bad(f"{verb} needs positive W H")
-            if w is not None and h is not None and (x + bw > w or y + bh > h):
-                return bad(f"{verb} {x},{y} {bw}x{bh} runs outside screenshot")
+            if w is not None and h is not None:
+                if verb in ("box", "highlight", "ellipse"):
+                    bw = min(bw, w - x)
+                    bh = min(bh, h - y)
+                elif x + bw > w or y + bh > h:
+                    return bad(f"{verb} {x},{y} {bw}x{bh} runs outside screenshot")
             args.update(x=x, y=y, w=bw, h=bh)
         elif verb == "circle":
             x, y, r = nums
@@ -421,14 +430,23 @@ def parse(verb: str, verb_word: str, rest: str, raw: str, index: int, in_bounds,
             args["pts"] = pts
         elif verb in ("pen", "marker"):
             x, y = nums[0], nums[1]
-            moves = [[nums[j], nums[j + 1]] for j in range(2, n, 2)]
-            cx, cy = x, y
-            if not inside(cx, cy):
+            if w is not None and h is not None and w > 0 and h > 0:
+                x = max(0, min(w - 1, x))
+                y = max(0, min(h - 1, y))
+            elif not inside(x, y):
                 return bad(f"{verb} start {x},{y} outside screenshot")
-            for dx, dy in moves:
-                cx, cy = cx + dx, cy + dy
-                if not inside(cx, cy):
-                    return bad(f"{verb} runs outside screenshot at {cx},{cy}")
+            raw_moves = [[nums[j], nums[j + 1]] for j in range(2, n, 2)]
+            cx, cy = x, y
+            moves: list[list[int]] = []
+            for dx, dy in raw_moves:
+                nx, ny = cx + dx, cy + dy
+                if w is not None and h is not None and w > 0 and h > 0:
+                    nx = max(0, min(w - 1, nx))
+                    ny = max(0, min(h - 1, ny))
+                elif not inside(nx, ny):
+                    return bad(f"{verb} runs outside screenshot at {nx},{ny}")
+                moves.append([nx - cx, ny - cy])
+                cx, cy = nx, ny
             args.update(x=x, y=y, moves=moves)
         elif n == 2:  # step, label, card, text, answer at a place
             x, y = nums
@@ -512,7 +530,7 @@ def to_frame(cmd, width: int, height: int):
         a["w"] = min(grid_len_to_px(a["w"], width), width - a["x"])
         a["h"] = min(grid_len_to_px(a["h"], height), height - a["y"])
     if "r" in a:
-        a["r"] = grid_len_to_px(a["r"], round((width + height) / 2))
+        a["r"] = grid_len_to_px(a["r"], min(width, height))
     if "pts" in a:
         a["pts"] = [[grid_to_px(x, width), grid_to_px(y, height)] for x, y in a["pts"]]
     if "moves" in a:

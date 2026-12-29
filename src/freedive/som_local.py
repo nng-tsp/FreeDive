@@ -384,12 +384,14 @@ def resolve_mark_line(
     return line
 
 
-def prompt_hint(marks: dict[int, VisualMark]) -> str:
+def prompt_hint(marks: dict[int, VisualMark], *, draw_only: bool = False) -> str:
     """Static prompt hint telling the VLM how to reference visual #N tags (KV-cache friendly)."""
     if not marks:
         return ""
-    return (
+    hint = (
         "Visual tags #1, #2, ... are drawn on the screenshot over icons, logos, and buttons. "
-        'Target any tag directly: circle #N "label", underline #N, box #N "label", click #N, double #N, arrow #N "label". '
-        "Emit ONLY 1-2 commands for the exact requested item, then done. Never draw extra unrelated shapes."
+        'Target any tag directly: circle #N "label", underline #N, box #N "label", click #N, double #N, arrow #N "label".'
     )
+    if draw_only:
+        hint += " Emit ONLY 1-2 commands for the exact requested item, then done. Never draw extra unrelated shapes."
+    return hint

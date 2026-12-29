@@ -1,19 +1,23 @@
 """Stream text commands from the OpenAI Responses SSE endpoint."""
 
-import base64
 import json
 import os
+import re
 from dataclasses import asdict
 
-import httpx
+from ._http import _safe_error_text, sse_json
+from .base import Frame, Message, ProviderError, StreamTiming
 
-from ._http import _safe_error_text
-from .base import Frame, Message, ProviderError, StreamTiming, parse_retry_after
+_REASONING_MODEL_RE = re.compile(r"^(?:o[134](?:$|[-.])|gpt-[56](?:$|[-.]))", re.I)
+
+
+def _is_reasoning_model(model: str) -> bool:
+    name = model.rsplit("/", 1)[-1].strip()
+    return bool(_REASONING_MODEL_RE.match(name))
 
 
 def image_part(frame: Frame):
-    data = base64.b64encode(frame.jpeg).decode("ascii")
-    return {"type": "input_image", "image_url": "data:image/jpeg;base64," + data}
+    return {"type": "input_image", "image_url": frame.data_url()}
 
 
 def inputs(messages, images):
@@ -25,6 +29,24 @@ def inputs(messages, images):
         parts = [{"type": "input_text", "text": text}] if text else []
         items[-1]["content"] = parts + [image_part(f) for f in images]
     return items
+
+
+def build_payload(model: str, messages: list[Message], images=(), tools=(), max_tokens: int = 800) -> dict:
+    reasoning = _is_reasoning_model(model)
+    body = {
+        "model": model,
+        "input": inputs(messages, images),
+        "stream": True,
+        "store": False,
+        "max_output_tokens": max(max_tokens, 1024) if reasoning else max_tokens,
+    }
+    if reasoning:
+        body["reasoning"] = {"effort": "low"}
+    else:
+        body["temperature"] = 0.2
+    if tools:
+        body["tools"] = [{"type": "function", **asdict(t)} for t in tools]
+    return body
 
 
 class OpenAIResponses:
@@ -39,70 +61,39 @@ class OpenAIResponses:
 
     async def stream(self, messages: list[Message], *, images=(), tools=(), max_tokens=800):
         self.timing = StreamTiming()
-        body = {
-            "model": self.model,
-            "input": inputs(messages, images),
-            "stream": True,
-            "store": False,
-            "max_output_tokens": max_tokens,
-        }
-        if tools:
-            body["tools"] = [{"type": "function", **asdict(t)} for t in tools]
+        body = build_payload(self.model, messages, images=images, tools=tools, max_tokens=max_tokens)
         key = self.api_key or os.environ.get("OPENAI_API_KEY")
         if not key:
             raise ProviderError("no OpenAI API key (set OPENAI_API_KEY)")
-        async with httpx.AsyncClient(timeout=60) as client:
-            async with client.stream(
-                "POST",
-                f"{self.base_url}/responses",
-                headers={"Authorization": f"Bearer {key}"},
-                json=body,
-            ) as response:
-                self.timing.mark_headers()
-                host = httpx.URL(self.base_url).host
-                if not response.is_success:
-                    # The body says why (invalid_api_key, model_not_found,
-                    # rate_limit_exceeded); keys are scrubbed from it.
-                    reason = _safe_error_text(await response.aread(), limit=200)
-                    raise ProviderError(
-                        f"HTTP {response.status_code} from {host}" + (f": {reason}" if reason else ""),
-                        status=response.status_code,
-                        retry_after=parse_retry_after(response.headers.get("retry-after")),
-                    )
-                saw_event = False
-                async for line in response.aiter_lines():
-                    if not line.startswith("data:"):
-                        continue
-                    data = line[5:].strip()
-                    if data == "[DONE]":
-                        self.timing.mark_done()
-                        return
-                    try:
-                        event = json.loads(data)
-                    except json.JSONDecodeError:
-                        raise ProviderError(f"{host} sent a reply that is not valid JSON") from None
-                    saw_event = True
-                    kind = event.get("type") if isinstance(event, dict) else None
-                    if kind == "response.output_text.delta":
-                        self.timing.mark_token()
-                        yield event["delta"]
-                    elif kind == "response.completed":
-                        self.timing.mark_done()
-                        usage = event["response"].get("usage") or {}
-                        self.timing.input_tokens = usage.get("input_tokens")
-                        self.timing.output_tokens = usage.get("output_tokens")
-                        return
-                    elif kind in (
-                        "error",
-                        "response.failed",
-                        "response.incomplete",
-                        "response.refusal.done",
-                    ):
-                        raise ProviderError(f"OpenAI Responses: {kind}" + _event_reason(event))
-                if not saw_event:
-                    kind = response.headers.get("content-type", "").split(";")[0] or "no content type"
-                    raise ProviderError(f"{host} sent no stream events (reply type {kind})")
-                raise ProviderError("Responses stream ended prematurely")
+        async for event in sse_json(
+            f"{self.base_url}/responses",
+            headers={"Authorization": f"Bearer {key}", "content-type": "application/json"},
+            payload=body,
+            timing=self.timing,
+            base_url=self.base_url,
+            model_spec=self.name,
+            max_retries=0,
+        ):
+            kind = event.get("type")
+            if kind == "response.output_text.delta":
+                delta = event.get("delta")
+                if delta:
+                    self.timing.mark_token()
+                    yield delta
+            elif kind == "response.completed":
+                self.timing.mark_done()
+                usage = (event.get("response") or {}).get("usage") or {}
+                self.timing.input_tokens = usage.get("input_tokens")
+                self.timing.output_tokens = usage.get("output_tokens")
+                return
+            elif kind in (
+                "error",
+                "response.failed",
+                "response.incomplete",
+                "response.refusal.done",
+            ):
+                raise ProviderError(f"OpenAI Responses: {kind}" + _event_reason(event))
+        raise ProviderError("Responses stream ended prematurely")
 
 
 def _event_reason(event: dict) -> str:

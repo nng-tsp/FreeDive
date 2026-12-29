@@ -269,7 +269,10 @@ class SanitizingLineParser:
         self._sent_height = sent_height or self._height
         self._space = space
         self._som_marks = som_marks or {}
-        self._parser = LineParser(width=width, height=height, space=space, elements=elements)
+        self._downscaled = space == PIXELS and (self._sent_width < self._width or self._sent_height < self._height)
+        parse_w = self._sent_width if self._downscaled else width
+        parse_h = self._sent_height if self._downscaled else height
+        self._parser = LineParser(width=parse_w, height=parse_h, space=space, elements=elements)
 
     @property
     def buffer(self) -> str:
@@ -298,7 +301,14 @@ class SanitizingLineParser:
             )
             from_som = resolved != cleaned
             cleaned = resolved
-        parsed = self._parser.feed(cleaned + "\n")
+        if from_som and self._downscaled:
+            self._parser.width, self._parser.height = self._width, self._height
+            try:
+                parsed = self._parser.feed(cleaned + "\n")
+            finally:
+                self._parser.width, self._parser.height = self._sent_width, self._sent_height
+        else:
+            parsed = self._parser.feed(cleaned + "\n")
         if (
             not from_som
             and self._space == PIXELS
@@ -398,7 +408,7 @@ class BrainConfig:
     max_seconds: float = 120.0
     max_tokens: int = 600
     frames_per_turn: int = 1
-    app_response_timeout_s: float = 1.5
+    app_response_timeout_s: float = 0.75
     dry_run: bool = True
     verify_done: bool = True
     done_threshold: float = 0.5  # step_done below this: keep going, or report unverified
@@ -808,6 +818,9 @@ class Brain:
         except Exception:
             return None
         return Mapping.for_frame(frame).to_shot(gx, gy)
+
+    def _has_remote_decider(self) -> bool:
+        return bool(self.decider and getattr(self.decider, "name", "") != "local")
 
     async def _decide(self, questions, *, text: str, images=()) -> list | None:
         if self.decider is None:
@@ -2021,7 +2034,7 @@ class Brain:
             except Exception:
                 som_marks = {}
         if is_compact_model(getattr(self.provider, "name", "")):
-            prompt = compact_system_prompt(platform=self.cfg.platform, draw=self.cfg.draw)
+            prompt = compact_system_prompt(platform=self.cfg.platform, draw=self.cfg.draw, space=self.space)
         else:
             prompt = system_prompt(
                 self.space,
@@ -2035,7 +2048,7 @@ class Brain:
                 draw_visible=self.cfg.draw_visible,
             )
         if som_marks:
-            prompt = prompt.rstrip() + "\n" + som_local.prompt_hint(som_marks) + "\n"
+            context = context.rstrip() + "\n" + som_local.prompt_hint(som_marks, draw_only=self.cfg.guide)
         messages = [Message("system", prompt), Message("user", context)]
         self.print(
             f"turn {turn}: frame #{frame.seq} age {1000 * (request_t - obs_t):.0f} ms, "
@@ -2454,6 +2467,8 @@ class Brain:
                         "Verify the target position or try a different control."
                     )
             self._last_mutating_cmd = None
+        self._last_dispatch_t = None
+        self._last_dispatch_client_t = None
         return no_change
 
     async def screen_moved(self) -> bool | None:
@@ -2640,6 +2655,7 @@ class Brain:
         await self.ground_target(utterance, self.ring.newest() or first)
         result = RunResult("max_turns")
         turn = 0
+        any_mutated = False
         reread = False  # this turn was already planned again after an unreadable reply (#1060)
         blip_retried = False  # this turn was already planned again after a model blip
         while turn < self.cfg.max_turns:
@@ -2671,7 +2687,7 @@ class Brain:
                 and not self._refused_turn  # let the planner act on the refusal before judging completion
                 and not self._stroke_capped  # a drawing cut at the stroke limit is not finished
                 and self.cfg.early_done_threshold is not None
-                and self.decider is not None
+                and self._has_remote_decider()
                 and not self.cfg.dry_run
                 and not _is_single_slot_local_provider(self.provider)
             ):
@@ -2762,6 +2778,8 @@ class Brain:
                     result.failed_model = str(getattr(self.provider, "name", "") or "the model")[:80]
                 break
             reread = blip_retried = False
+            if self._turn_mutated:
+                any_mutated = True
             result.commands += n
             if self.killswitch.stopped:  # also when a line stopped it after the stream ended
                 result.status, result.summary = "stopped", self.killswitch.reason or "stopped"
@@ -2784,7 +2802,9 @@ class Brain:
             if self._done_summary is not None:
                 summary = self._done_summary
                 acted = self._last_mutating_cmd is not None
-                if (self.cfg.verify_done or acted) and await self._settle():
+                should_verify = self.cfg.verify_done and self._has_remote_decider() and any_mutated
+                should_settle = self._turn_mutated and self._has_remote_decider() and (self.cfg.verify_done or acted)
+                if should_settle and await self._settle():
                     # The done turn's own action changed nothing on screen
                     # (public #624): that is not done, whatever the summary says.
                     self.print("done refused: the last action changed nothing on screen")
@@ -2802,9 +2822,9 @@ class Brain:
                     result.status, result.summary = "unverified", summary
                     result.error = "model said done but its last action changed nothing on screen (no turns left)"
                     break
-                p = await self._verify_done(summary) if self.cfg.verify_done else None
+                p = await self._verify_done(summary) if should_verify else None
                 result.verified_p = p
-                if self.cfg.verify_done and not self.cfg.dry_run and p is None:
+                if should_verify and not self.cfg.dry_run and p is None:
                     # The action may have succeeded. A missing verdict is no reason to repeat it.
                     result.status, result.summary = "unverified", summary
                     result.error = (

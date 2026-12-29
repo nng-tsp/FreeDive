@@ -897,10 +897,9 @@ class Session:
             except Image.DecompressionBombError as exc:
                 raise ValueError("frame too large") from exc
             with image as im:
-                if im.width * im.height > 16000000:
-                    raise ValueError("frame too large")
-                im.load()
                 w, h = im.size
+                if w * h > 16000000:
+                    raise ValueError("frame too large")
         if self.frame_guard is not None and not self.frame_guard(payload):
             # Dropped before the ring, so no model ever sees it. A tripped
             # guard ends Live and any task at once; a frame of a new size
@@ -2595,7 +2594,14 @@ class Session:
                 # Live act/draw/delegate tools, not the one calling stop (the
                 # Live `task stop` tool runs this and must finish it).
                 tools = self.live.cancel_tools()
-            self.fresh_after = self.clock.now()
+            now = self.clock.now()
+            cmd_in_flight = self.sent_cmd_id is not None and self.sent_cmd_id in self.pending
+            recently_acted = bool(self.acted) and (now - self.acted[-1][0]) < 2.0
+            planning_mutated = bool(
+                self.planning is not None and getattr(self.planning, "_last_dispatch_t", None) is not None
+            )
+            if cmd_in_flight or recently_acted or planning_mutated or self.acting:
+                self.fresh_after = now
             for job in (self.transcription, self.job):
                 if job and not job.done() and job != asyncio.current_task():
                     job.cancel()

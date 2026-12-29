@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from io import BytesIO
 import base64
+import re
 from typing import AsyncIterator, Sequence
 from urllib.parse import urlsplit
 
@@ -24,6 +25,11 @@ OLLAMA_THINK_OFF = {"reasoning_effort": "none", "think": False}
 
 LOCAL_VLM_MAX_DIM = 896  # Native Gemma 3 / SigLIP vision size — 3-4x faster CPU prefill.
 _LOCAL_VLM_VENDORS = frozenset({"embedded_local", "ollama", "lmstudio", "vllm"})
+_LOCAL_THINKING_RE = re.compile(r"(?:qwen3|deepseek|qwq|(?:^|[/:\-_])r1(?:$|[/:\-_.]))", re.I)
+
+
+def _is_local_thinking_model(model: str) -> bool:
+    return bool(_LOCAL_THINKING_RE.search(model))
 
 
 def is_local_vlm_provider(provider_or_name: object) -> bool:
@@ -54,6 +60,9 @@ def local_vlm_image_dims(width: int, height: int, provider_name: object) -> tupl
 def _image_data_url(frame: Frame, *, local_fast: bool) -> str:
     if not local_fast or not frame.jpeg or max(frame.width, frame.height) <= LOCAL_VLM_MAX_DIM:
         return frame.data_url()
+    cached = getattr(frame, "_local_data_url", None)
+    if cached is not None:
+        return cached
     try:
         from PIL import Image
 
@@ -61,13 +70,17 @@ def _image_data_url(frame: Frame, *, local_fast: bool) -> str:
             rgb = img.convert("RGB")
             w, h = rgb.size
             if max(w, h) <= LOCAL_VLM_MAX_DIM:
-                return frame.data_url()
+                url = frame.data_url()
+                object.__setattr__(frame, "_local_data_url", url)
+                return url
             scale = LOCAL_VLM_MAX_DIM / float(max(w, h))
             resized = rgb.resize((max(1, int(round(w * scale))), max(1, int(round(h * scale)))), Image.Resampling.BILINEAR)
             buf = BytesIO()
-            resized.save(buf, format="JPEG", quality=76, optimize=True)
+            resized.save(buf, format="JPEG", quality=76, optimize=False)
             b64 = base64.b64encode(buf.getvalue()).decode("ascii")
-            return f"data:image/jpeg;base64,{b64}"
+            url = f"data:image/jpeg;base64,{b64}"
+            object.__setattr__(frame, "_local_data_url", url)
+            return url
     except Exception:
         return frame.data_url()
 
@@ -144,8 +157,12 @@ class OpenAICompatibleProvider:
 
     def payload(self, messages: list[Message], images: Sequence[Frame], max_tokens: int) -> dict:
         p = build_payload(self.model, messages, images, max_tokens, local_fast=self._is_local_endpoint())
-        if self.vendor == "embedded_local":
+        if self.vendor in ("embedded_local", "lmstudio") or (
+            self._is_local_endpoint() and not is_ollama(self.vendor, self.base_url) and self.vendor != "vllm"
+        ):
             p["cache_prompt"] = True
+        if self.vendor in ("embedded_local", "lmstudio", "vllm") and _is_local_thinking_model(self.model):
+            p["chat_template_kwargs"] = {"enable_thinking": False}
         if is_ollama(self.vendor, self.base_url):
             p["keep_alive"] = "15m"
         if self.think_off:
@@ -173,6 +190,7 @@ class OpenAICompatibleProvider:
             timing=self.timing,
             base_url=self.base_url,
             model_spec=self.name,
+            max_retries=0,
         ):
             if "error" in ev:
                 err = ev["error"]

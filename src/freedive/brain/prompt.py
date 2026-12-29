@@ -30,11 +30,16 @@ def is_compact_model(provider_name: str | None) -> bool:
     return bool(provider_name and _COMPACT_MODEL_RE.search(provider_name))
 
 
-def compact_system_prompt(platform: str | None = None, *, draw: bool = True) -> str:
+def compact_system_prompt(platform: str | None = None, *, draw: bool = True, space: str = "pixels") -> str:
     """Concise system prompt for small local vision models (e.g. SmolVLM-500M, Gemma 3 4B, Qwen2.5-VL-3B)."""
     plat = resolve_platform(platform)
     os_name = PLATFORM_NAMES[plat]
     mod = "cmd" if plat == "macos" else "ctrl"
+    coord_line = (
+        f"Coordinates: {GRID_NOTE}.\n"
+        if space == "norm1000"
+        else "Coordinates are integer pixels in the attached screenshot (origin top-left).\n"
+    )
     draw_block = (
         'box X Y W H "label" | circle X Y R "label" | ellipse X Y W H "label" | pen X Y DX 0 | arrow X1 Y1 X2 Y2\n'
         "To circle, underline, highlight, or point at something on screen, emit ONLY 1 draw command for the requested item, then done.\n"
@@ -44,13 +49,14 @@ def compact_system_prompt(platform: str | None = None, *, draw: bool = True) -> 
     )
     return (
         f"You are FreeDive on {os_name}. Look at the screenshot and reply with short command lines ONLY (no prose, no markdown).\n"
-        "Coordinates are integer pixels in the attached screenshot (origin top-left).\n"
+        f"{coord_line}"
         "Commands:\n"
         'done "your brief answer"   (use this to finish or answer questions about the screen)\n'
         'say "short reply"\n'
         "click X Y | double X Y | move X Y | scroll X Y 0 300\n"
         f'type "text" | press {mod}+l | press return\n'
         f"{draw_block}"
+        "Batch obvious deterministic sequences in one turn (e.g. click field, type text, press return); stop only when you need to see a new screen.\n"
         'If the user asks what is on the screen, reply with: done "<concise description>"\n'
     )
 
@@ -104,6 +110,7 @@ done "summary"            (the whole task is complete)
 {draw}
 How to work:
 - Start with the single most useful command immediately; speed matters.
+- Batch obvious deterministic sequences in one turn (e.g. click field, type text, press return); stop only when you need to see a new screen.
 - Emit only the next few commands you are confident about (at most 6), then stop. You will get a fresh screenshot showing the result.
 - End the turn after anything that changes the screen a lot (opening an app, loading a page, a dialog).
 {shortcuts}
@@ -136,6 +143,7 @@ DRAW_SECTION = """
 Marking up the user's screen (an overlay: shown, never clicked; nothing in the app changes; to draw in the app itself, use the mouse as said below):
 box X Y W H "label"  or  box #N "label"   (outline a target; circle X Y R and ellipse X Y W H work too)
 arrow X1 Y1 X2 Y2 "label"                 (a curved arrow to the second point)
+pen X Y DX DY [DX DY ...]                 (draw a freehand stroke or underline from X Y using relative moves; marker ... is a wide highlighter)
 step K X Y "label"                        (numbered badge K)
 label X Y "text"                          (a short tag)
 erase @id | clear                         (remove a named drawing, or all)

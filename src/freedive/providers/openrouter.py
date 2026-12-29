@@ -22,6 +22,9 @@ from .openai_compatible import OpenAICompatibleProvider
 # top of the turn's own max_tokens. Billed only when used.
 REASONING_HEADROOM = 2048
 MANDATORY_REASONING = {"effort": "low", "exclude": True}
+# Module-level cache of OpenRouter model IDs that reject `reasoning: {enabled: false}`
+# so Turn 1 of subsequent tasks skips the HTTP 400 retry + double JPEG upload.
+_MANDATORY_REASONING_MODELS: set[str] = set()
 
 
 def reasoning_mandatory(exc: ProviderError) -> bool:
@@ -32,8 +35,17 @@ def reasoning_mandatory(exc: ProviderError) -> bool:
 
 class OpenRouterProvider(OpenAICompatibleProvider):
     vendor = "openrouter"
-    # Set after OpenRouter said reasoning cannot be disabled for this model.
-    reasoning_required = False
+
+    @property
+    def reasoning_required(self) -> bool:
+        return self.model in _MANDATORY_REASONING_MODELS
+
+    @reasoning_required.setter
+    def reasoning_required(self, value: bool) -> None:
+        if value:
+            _MANDATORY_REASONING_MODELS.add(self.model)
+        else:
+            _MANDATORY_REASONING_MODELS.discard(self.model)
 
     def headers(self) -> dict[str, str]:
         if not self._key:

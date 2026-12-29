@@ -40,24 +40,37 @@ USER_AGENT = "freefall/0.1"
 _clients: dict[str, tuple[asyncio.AbstractEventLoop, httpx.AsyncClient]] = {}
 
 
+_POOL_LIMITS = httpx.Limits(
+    max_keepalive_connections=10,
+    max_connections=20,
+    keepalive_expiry=60.0,
+)
+
+
 def _origin(url: str) -> str:
     """Keep local and remote pools separate without caching paths or query strings."""
+    if not url:
+        return ""
     target = httpx.URL(url)
+    if not target.scheme or not target.netloc:
+        return url
     return f"{target.scheme}://{target.netloc.decode('ascii')}"
 
 
 def client(base_url: str = "") -> httpx.AsyncClient:
-    """One pooled client per base URL and event loop so TLS sessions are reused."""
+    """One pooled client per origin and event loop so TLS sessions are reused."""
     loop = asyncio.get_running_loop()
-    entry = _clients.get(base_url)
+    key = _origin(base_url) if base_url else ""
+    entry = _clients.get(key)
     if entry is None or entry[0] is not loop or entry[1].is_closed:
         # Match doctor: a local model should not require NO_PROXY to be reachable.
         c = httpx.AsyncClient(
-            timeout=timeout_for(base_url),
+            timeout=timeout_for(key or base_url),
+            limits=_POOL_LIMITS,
             headers={"user-agent": USER_AGENT},
-            trust_env=not _is_loopback(httpx.URL(base_url).host),
+            trust_env=not _is_loopback(httpx.URL(key or base_url).host),
         )
-        _clients[base_url] = (loop, c)
+        _clients[key] = (loop, c)
     else:
         c = entry[1]
     return c
