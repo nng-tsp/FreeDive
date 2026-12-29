@@ -1515,11 +1515,24 @@ mod linux {
                 );
             }
             if let Some(combo) = crate::niri_actions::detect_super_combo(events) {
-                return if let Some(action) = self.niri_binds.lookup(&combo) {
-                    crate::niri_actions::execute(action)
-                } else {
-                    Err(format!("bad_command: no Niri keybind mapped for {}", combo.join("+")))
-                };
+                let has_niri = std::env::var_os("NIRI_SOCKET").is_some_and(|s| !s.is_empty());
+                if has_niri {
+                    return if let Some(action) = self.niri_binds.lookup(&combo) {
+                        crate::niri_actions::execute(action)
+                    } else {
+                        Err(format!("bad_command: no Niri keybind mapped for {}", combo.join("+")))
+                    };
+                }
+                let has_hyprland =
+                    std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some_and(|s| !s.is_empty());
+                let has_sway = std::env::var_os("SWAYSOCK").is_some_and(|s| !s.is_empty());
+                if let Some(action) = self.niri_binds.lookup(&combo) {
+                    let translated = (has_hyprland && crate::niri_actions::action_to_hyprctl_args(action).is_some())
+                        || (has_sway && crate::niri_actions::action_to_swaymsg_cmd(action).is_some());
+                    if translated {
+                        return crate::niri_actions::execute(action);
+                    }
+                }
             }
             if self.dual.is_some() && events.iter().any(dual::pointer_event) {
                 return self.post_dual(events);

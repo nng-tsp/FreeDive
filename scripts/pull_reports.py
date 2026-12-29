@@ -55,12 +55,15 @@ def main() -> int:
             return 0
         for rep in reports:
             rid = str(rep.get("id") or "unknown")
+            client_name = str(rep.get("client_name") or "Client")
             date = str(rep.get("created_at") or "")[:10] or "undated"
-            folder = INBOX_DIR / f"{date}_{rid}"
+            safe_client = client_name.replace(" ", "_")
+            folder = INBOX_DIR / f"{date}_{safe_client}_{rid}"
             folder.mkdir(parents=True, exist_ok=True)
 
             md = (
                 f"# {rep.get('title') or 'Bug Report'}\n\n"
+                f"- **Reporter:** `{client_name}`\n"
                 f"- **ID:** `{rid}`\n"
                 f"- **Date:** `{rep.get('created_at', '')}`\n"
                 f"- **Version:** `v{rep.get('app_version', '?')}`"

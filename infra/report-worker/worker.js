@@ -34,6 +34,26 @@ function randomToken(bytes = 18) {
   return Array.from(arr, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+async function sha256Hex(text) {
+  const data = new TextEncoder().encode(text);
+  const hash = await crypto.subtle.digest("SHA-256", data);
+  return Array.from(new Uint8Array(hash), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function resolveClientName(env, ip) {
+  const ipHash = (await sha256Hex(`freedive-client-v1:${ip || "unknown"}`)).slice(0, 24);
+  const key = `client_ip:${ipHash}`;
+  const existing = await env.REPORTS_KV.get(key);
+  if (existing) {
+    return `Client ${existing}`;
+  }
+  const cur = Number((await env.REPORTS_KV.get("client_counter")) || "0");
+  const next = cur + 1;
+  await env.REPORTS_KV.put("client_counter", String(next));
+  await env.REPORTS_KV.put(key, String(next));
+  return `Client ${next}`;
+}
+
 function base64ToBytes(b64) {
   const bin = atob(b64);
   const out = new Uint8Array(bin.length);
@@ -41,14 +61,15 @@ function base64ToBytes(b64) {
   return out;
 }
 
-function anonLabel(id) {
-  return `Anonymous Diver #${String(id || "0000").slice(-4).toUpperCase()}`;
+function anonLabel(id, clientName) {
+  if (clientName) return String(clientName);
+  return `Client #${String(id || "0000").slice(-4).toUpperCase()}`;
 }
 
 async function postReportToDiscord(webhookUrl, id, report) {
-  const anonName = anonLabel(id);
+  const anonName = anonLabel(id, report.client_name);
   const title = (report.title || "FreeDive Bug Report").slice(0, 140);
-  const threadName = `${title.slice(0, 82)} (#${String(id || "").slice(-4).toUpperCase()})`;
+  const threadName = `${anonName} · ${title.slice(0, 78)}`;
   const desc = (report.description || "").slice(0, 1800);
   const diag = (report.diagnostics || "").slice(0, 900);
   const meta = [
@@ -100,7 +121,7 @@ async function postReportToDiscord(webhookUrl, id, report) {
 }
 
 async function postReplyToDiscord(webhookUrl, id, record, reply, status) {
-  const anonName = anonLabel(id);
+  const anonName = anonLabel(id, record.client_name);
   const statusColor = status === "resolved" ? 0x34d399 : 0x38bdf8;
   const embed = {
     title: `Maintainer Reply · ${(record.title || "Bug Report").slice(0, 100)}`,
@@ -158,11 +179,13 @@ export default {
       }
 
       const id = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+      const clientName = await resolveClientName(env, ip);
       const replyToken = randomToken(16);
       const createdAt = String(report.created_at || new Date().toISOString());
 
       const record = {
         id,
+        client_name: clientName,
         reply_token: replyToken,
         title: String(report.title || "").slice(0, 140),
         description: String(report.description || "").slice(0, 4000),

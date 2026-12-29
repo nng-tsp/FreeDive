@@ -1035,6 +1035,7 @@ impl Dashboard {
         self.standby_sig = None;
         self.brain_ready = false;
         self.stt_ready = false;
+        self.ocr_ready = false;
     }
 
     fn start_standby(&mut self) {
@@ -1096,11 +1097,17 @@ impl Dashboard {
             "live_overlay": self.live_overlay,
             "live_instant": self.live_instant,
         });
-        if let Ok(child) = helper(&req, self.tx.clone(), self.ctx.clone()) {
-            self.standby = Some(child);
-            self.standby_sig = Some(sig);
-            self.prewarm_pct = 0.18;
-            self.prewarm_label = "Checking PipeWire audio & Wayland…".into();
+        match helper(&req, self.tx.clone(), self.ctx.clone()) {
+            Ok(child) => {
+                self.standby = Some(child);
+                self.standby_sig = Some(sig);
+                self.prewarm_pct = 0.18;
+                self.prewarm_label = "Checking PipeWire audio & Wayland…".into();
+            }
+            Err(err) => {
+                eprintln!("[desktop] standby spawn failed: {err}");
+                self.prewarm_label = format!("Standby failed · {err}");
+            }
         }
     }
 
@@ -2143,11 +2150,31 @@ impl Dashboard {
         if let Some(standby_done) = self.standby.as_mut().map(|h| h.child.try_wait()) {
             match standby_done {
                 Ok(None) => {}
-                Ok(Some(_)) | Err(_) => {
+                Ok(Some(status)) => {
+                    let finished = self.standby.take();
+                    self.standby_sig = None;
+                    self.brain_ready = false;
+                    self.stt_ready = false;
+                    self.ocr_ready = false;
+                    if let Some(helper) = finished
+                        && !status.success()
+                        && !helper.saw_error.load(Ordering::Relaxed)
+                    {
+                        let detail = helper.stderr_last.lock().map(|s| s.clone()).unwrap_or_default();
+                        self.prewarm_label = if detail.is_empty() {
+                            format!("Standby exited ({status})")
+                        } else {
+                            format!("Standby failed · {detail}")
+                        };
+                    }
+                }
+                Err(err) => {
                     self.standby = None;
                     self.standby_sig = None;
                     self.brain_ready = false;
                     self.stt_ready = false;
+                    self.ocr_ready = false;
+                    self.prewarm_label = format!("Standby monitor error · {err}");
                 }
             }
         }

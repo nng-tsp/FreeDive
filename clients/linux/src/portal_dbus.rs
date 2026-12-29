@@ -162,13 +162,26 @@ impl Portal {
         }
     }
 
+    /// Separate token filenames by mode so KDE/GNOME don't reject cross-mode tokens.
+    fn restore_token_path_for(private: bool, remote: bool) -> Option<std::path::PathBuf> {
+        let base = portal::restore_token_path()?;
+        let name = if remote {
+            "remotedesktop_token"
+        } else if private {
+            "screencast_window_token"
+        } else {
+            "screencast_token"
+        };
+        Some(base.with_file_name(name))
+    }
+
     /// Start a screencast (and, for drive mode, remote input in the same
-    /// session). Persists and reuses `~/.config/freedive/screencast_token`
-    /// (`persist_mode = 2`) so Niri never re-prompts after the first grant.
+    /// session). Persists and reuses mode-specific restore tokens
+    /// (`persist_mode = 2`) so portals never re-prompt after the first grant.
     /// If a saved token is rejected or expired, it is deleted and the picker
     /// is shown once.
     pub fn start(mut self, private: bool, remote: bool) -> Result<PortalSession, String> {
-        let token_path = portal::restore_token_path();
+        let token_path = Self::restore_token_path_for(private, remote);
         let saved = token_path.as_deref().and_then(portal::load_restore_token);
         let had_saved = saved.is_some();
         match self.start_with_token(private, remote, saved.as_deref()) {
@@ -219,11 +232,23 @@ impl Portal {
         let session = self.create_session(if remote { RD } else { SC })?;
         let handle = ObjectPath::from(&session);
         if remote {
-            let token = self.token();
-            let mut o = Options::new();
-            o.insert("handle_token", Value::from(token.as_str()));
-            o.insert("types", Value::from(portal::DEVICE_KEYBOARD | portal::DEVICE_POINTER));
-            self.request(RD, "SelectDevices", &token, &(&handle, o))?;
+            let select_devices = |this: &mut Self, with_persist: bool| -> Result<(), String> {
+                let token = this.token();
+                let mut o = Options::new();
+                o.insert("handle_token", Value::from(token.as_str()));
+                o.insert("types", Value::from(portal::DEVICE_KEYBOARD | portal::DEVICE_POINTER));
+                if with_persist {
+                    o.insert("persist_mode", Value::from(portal::PERSIST_UNTIL_REVOKED));
+                    if let Some(rt) = restore_token {
+                        o.insert("restore_token", Value::from(rt));
+                    }
+                }
+                this.request(RD, "SelectDevices", &token, &(&handle, o)).map(|_| ())
+            };
+            if select_devices(self, true).is_err() {
+                // RemoteDesktop v1 portals reject persist_mode/restore_token on SelectDevices.
+                select_devices(self, false)?;
+            }
         }
         let select = |this: &mut Self, with_cursor: bool| -> Result<(), String> {
             let token = this.token();
@@ -533,7 +558,11 @@ impl Input for RemoteInput {
         }
         let s = &self.session;
         let handle = ObjectPath::from(&s.handle);
-        let origin = s.stream.position.unwrap_or([0, 0]);
+        let origin = if s.stream.source_type == Some(portal::SOURCE_WINDOW) {
+            [0, 0]
+        } else {
+            s.stream.position.unwrap_or([0, 0])
+        };
         for op in input::ops(events)? {
             match op {
                 Op::Motion { x, y } => s.notify(

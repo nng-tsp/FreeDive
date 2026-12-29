@@ -331,11 +331,11 @@ def devices():
     seen: list[str] = []
     if shutil.which("pw-dump"):
         try:
-            result = subprocess.check_output(["pw-dump"], timeout=1.2, stderr=subprocess.DEVNULL)
+            result = subprocess.check_output(["pw-dump"], timeout=3.0, stderr=subprocess.DEVNULL)
             for node in json.loads(result):
                 props = (node.get("info") or {}).get("props", {})
                 name = props.get("node.name")
-                if props.get("media.class") == "Audio/Source" and name and name not in seen:
+                if str(props.get("media.class", "")).startswith("Audio/Source") and name and name not in seen:
                     seen.append(name)
                     yield name
         except (OSError, subprocess.SubprocessError, ValueError):
@@ -467,13 +467,13 @@ def _apply_live_env(target_env: dict[str, str], req: dict, prefs: dict, cfg) -> 
     if env_names and not any(target_env.get(n) for n in env_names):
         try:
             saved_key = credential("load", key_vendor)[0].strip()
-        except UserError:
+        except (UserError, subprocess.TimeoutExpired):
             saved_key = ""
         if saved_key:
             target_env[env_names[0]] = saved_key
 
 
-def environment(req):
+def environment(req, *, allow_missing_key: bool = False):
     vendor = str(req.get("provider") or "").strip()
     cfg = load_config()
     prefs = load_desktop_prefs()
@@ -506,10 +506,19 @@ def environment(req):
     if not key and vendor != "chatgpt":
         try:
             key = credential("load", account_key(vendor, url))[0].strip()
-        except UserError:
-            if vendor not in KEYLESS_OK:
+        except (UserError, subprocess.TimeoutExpired) as exc:
+            if allow_missing_key:
+                emit(
+                    log=(
+                        "[desktop] warning: keyring unavailable during standby "
+                        f"({sanitize_line(str(exc), 120)}); continuing without saved key"
+                    )
+                )
+                key = ""
+            elif vendor not in KEYLESS_OK:
                 raise
-            key = ""
+            else:
+                key = ""
     if vendor in ("lmstudio", "vllm"):
         env.pop("OPENAI_COMPATIBLE_API_KEY", None)
     if vendor in LOCAL and not key:
@@ -756,16 +765,43 @@ def run_codex_login():
         raise UserError(f"Codex sign-in failed (exit {proc.returncode})")
 
 
+def _pipewire_ready() -> bool:
+    """Check whether PipeWire or PulseAudio is reachable (socket -> CLI -> devices -> which)."""
+    if os.environ.get("PIPEWIRE_REMOTE"):
+        return True
+    xdg_runtime = os.environ.get("XDG_RUNTIME_DIR", "").strip()
+    if xdg_runtime:
+        runtime_dir = Path(xdg_runtime)
+        if (runtime_dir / "pipewire-0").exists() or (runtime_dir / "pulse" / "native").exists():
+            return True
+    for cmd in (["pw-cli", "info", "0"], ["pactl", "info"]):
+        if shutil.which(cmd[0]):
+            try:
+                res = subprocess.run(
+                    cmd,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=1.5,
+                    check=False,
+                )
+                if res.returncode == 0:
+                    return True
+            except (OSError, subprocess.SubprocessError):
+                pass
+    if list(devices()):
+        return True
+    return bool(shutil.which("pw-record") or shutil.which("parecord"))
+
+
 def session(req, standby=False):
     if standby:
         emit(prewarm={"stage": "pipewire", "pct": 0.20, "label": "Checking PipeWire audio & Wayland…",
                       "pipewire": False, "brain": False, "stt": False, "ocr": False, "tts": False})
-        # Fast-path audio check so standby brain spawns immediately without blocking on pw-dump.
-        pw_ok = bool(os.environ.get("PIPEWIRE_REMOTE")) or bool(shutil.which("pw-record")) or bool(list(devices()))
+        pw_ok = _pipewire_ready()
         emit(prewarm={"stage": "brain", "pct": 0.42,
                       "label": "Starting voice brain & WebSocket…",
                       "pipewire": pw_ok, "brain": False, "stt": False, "ocr": False, "tts": False})
-    env = environment(req)
+    env = environment(req, allow_missing_key=standby)
     client_env = os.environ.copy()
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -858,7 +894,7 @@ def session(req, standby=False):
             else:
                 label = "Brain hot · Models load on demand"
             emit(prewarm={"stage": "ready", "pct": 1.0, "label": label,
-                          "pipewire": pw_ok_flag, "brain": True,
+                          "pipewire": pw_ok_flag, "brain": brain_ok.is_set(),
                           "stt": stt_ok_flag, "ocr": ocr_ok_flag, "tts": tts_ok_flag})
         else:
             if stt_downloading and not stt_done.is_set():
@@ -878,7 +914,7 @@ def session(req, standby=False):
                 pct = 0.70
                 label = "Warming Parakeet-TDT & RapidOCR…"
             emit(prewarm={"stage": "stt", "pct": round(pct, 2), "label": label,
-                          "pipewire": pw_ok_flag, "brain": True,
+                          "pipewire": pw_ok_flag, "brain": brain_ok.is_set(),
                           "stt": stt_ok_flag, "ocr": ocr_ok_flag, "tts": tts_ok_flag})
 
     last_client_err = ""

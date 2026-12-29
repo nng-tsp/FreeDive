@@ -22,6 +22,7 @@ grounding on logos and icon-only controls with zero extra model RAM.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import lru_cache
 from io import BytesIO
 import os
 import re
@@ -134,13 +135,36 @@ def _contains(outer: tuple[int, int, int, int], inner: tuple[int, int, int, int]
     return ix >= ox - 2 and iy >= oy - 2 and (ix + iw) <= (ox + ow + 2) and (iy + ih) <= (oy + oh + 2)
 
 
-def detect_visual_regions(jpeg_bytes: bytes, *, max_marks: int = _MAX_MARKS) -> list[VisualMark]:
-    """Detect logos, icons, buttons, and salient UI boxes in screenshot pixels."""
-    if cv2 is None or np is None or not jpeg_bytes:
-        return []
-    arr = np.frombuffer(jpeg_bytes, dtype=np.uint8)
-    bgr = cv2.imdecode(arr, cv2.IMREAD_COLOR)
-    if bgr is None or bgr.size == 0:
+_BADGE_FONT_CANDIDATES = (
+    "DejaVuSans-Bold.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+    "/usr/share/fonts/dejavu/DejaVuSans-Bold.ttf",
+    "/usr/share/fonts/liberation/LiberationSans-Bold.ttf",
+    "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+    "/usr/share/fonts/noto/NotoSans-Bold.ttf",
+    "/System/Library/Fonts/Helvetica.ttc",
+)
+
+
+@lru_cache(maxsize=16)
+def _load_badge_font(size: int) -> Any:
+    """Load a crisp scaled TrueType font for SoM badges, falling back safely."""
+    px = max(12, int(size))
+    for path in _BADGE_FONT_CANDIDATES:
+        try:
+            return ImageFont.truetype(path, size=px)
+        except OSError:
+            continue
+    try:
+        return ImageFont.load_default(size=px)
+    except TypeError:
+        return ImageFont.load_default()
+
+
+def _detect_visual_regions_bgr(bgr: Any, *, max_marks: int = _MAX_MARKS) -> list[VisualMark]:
+    """Detect logos, icons, buttons, and salient UI boxes from an already-decoded BGR array."""
+    if cv2 is None or np is None or bgr is None or getattr(bgr, "size", 0) == 0:
         return []
     h_img, w_img = bgr.shape[:2]
     img_area = float(w_img * h_img)
@@ -215,32 +239,49 @@ def detect_visual_regions(jpeg_bytes: bytes, *, max_marks: int = _MAX_MARKS) -> 
     return [VisualMark(id=idx, x=x, y=y, w=w, h=h) for idx, (x, y, w, h) in enumerate(kept, start=1)]
 
 
+def detect_visual_regions(jpeg_bytes: bytes, *, max_marks: int = _MAX_MARKS) -> list[VisualMark]:
+    """Detect logos, icons, buttons, and salient UI boxes in screenshot pixels."""
+    if cv2 is None or np is None or not jpeg_bytes:
+        return []
+    arr = np.frombuffer(jpeg_bytes, dtype=np.uint8)
+    bgr = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+    return _detect_visual_regions_bgr(bgr, max_marks=max_marks)
+
+
 def annotate_frame(frame: Frame, *, max_marks: int = _MAX_MARKS) -> tuple[Frame, dict[int, VisualMark]]:
     """Return an internally annotated JPEG copy of ``frame`` and its ``#N`` map."""
-    marks = detect_visual_regions(frame.jpeg, max_marks=max_marks)
+    if cv2 is None or np is None or not frame.jpeg:
+        return frame, {}
+    arr = np.frombuffer(frame.jpeg, dtype=np.uint8)
+    bgr = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+    marks = _detect_visual_regions_bgr(bgr, max_marks=max_marks)
     if not marks:
         return frame, {}
 
-    img = Image.open(BytesIO(frame.jpeg)).convert("RGB")
+    # Convert the already-decoded BGR array directly to PIL (avoids duplicate JPEG decode).
+    img = Image.fromarray(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
     draw = ImageDraw.Draw(img)
-    font = ImageFont.load_default()
     w_img, h_img = img.size
+    font_size = max(14, int(round(w_img / 72.0)))
+    font = _load_badge_font(font_size)
+    box_w = max(2, int(round(w_img / 720.0)))
+    pad_x = max(5, font_size // 3)
+    pad_y = max(3, font_size // 5)
 
     for m in marks:
-        # Subtle high-contrast dashed/thin box around the region.
+        # Subtle high-contrast thin box around the region.
         x1, y1, x2, y2 = m.x, m.y, min(w_img - 1, m.x + m.w), min(h_img - 1, m.y + m.h)
-        draw.rectangle([x1, y1, x2, y2], outline=(56, 189, 248), width=2)
+        draw.rectangle([x1, y1, x2, y2], outline=(56, 189, 248), width=box_w)
 
         tag = f"#{m.id}"
         tb = draw.textbbox((0, 0), tag, font=font)
         tw, th = tb[2] - tb[0], tb[3] - tb[1]
-        pad_x, pad_y = 4, 2
         bw, bh = tw + pad_x * 2, th + pad_y * 2
         # Place badge at top-left corner of the box (clamped inside the frame).
         bx = max(0, min(w_img - bw - 1, x1))
         by = max(0, min(h_img - bh - 1, y1 - bh if y1 >= bh else y1))
         draw.rectangle([bx, by, bx + bw, by + bh], fill=(11, 18, 32), outline=(56, 189, 248), width=1)
-        draw.text((bx + pad_x, by + pad_y - 1), tag, fill=(248, 250, 252), font=font)
+        draw.text((bx + pad_x - tb[0], by + pad_y - tb[1]), tag, fill=(248, 250, 252), font=font)
 
     out = BytesIO()
     img.save(out, format="JPEG", quality=84)
@@ -257,11 +298,41 @@ def annotate_frame(frame: Frame, *, max_marks: int = _MAX_MARKS) -> tuple[Frame,
     return tagged, {m.id: m for m in marks}
 
 
-def resolve_mark_line(line: str, marks: dict[int, VisualMark], width: int, height: int) -> str:
-    """Rewrite a ``#N`` Set-of-Mark command into exact pixel coordinates."""
+def resolve_mark_line(
+    line: str,
+    marks: dict[int, VisualMark],
+    width: int,
+    height: int,
+    *,
+    space: str = "pixels",
+) -> str:
+    """Rewrite a ``#N`` Set-of-Mark command into exact pixel or 0-1000 grid coordinates."""
     if not marks or "#" not in line:
         return line
     stripped = line.strip()
+    norm = space == "norm1000"
+
+    def _cx(px: int) -> int:
+        return max(0, min(1000, int(round(px * 1000 / max(1, width))))) if norm else px
+
+    def _cy(py: int) -> int:
+        return max(0, min(1000, int(round(py * 1000 / max(1, height))))) if norm else py
+
+    def _cw(pw: int, gx: int = 0) -> int:
+        if not norm:
+            return pw
+        return max(1, min(1000 - gx, int(round(pw * 1000 / max(1, width)))))
+
+    def _ch(ph: int, gy: int = 0) -> int:
+        if not norm:
+            return ph
+        return max(1, min(1000 - gy, int(round(ph * 1000 / max(1, height)))))
+
+    def _cr(pr: int) -> int:
+        if not norm:
+            return pr
+        mean_dim = max(1.0, (width + height) / 2.0)
+        return max(1, min(1000, int(round(pr * 1000 / mean_dim))))
 
     m_step = _STEP_MARK_RE.match(stripped)
     if m_step:
@@ -269,7 +340,7 @@ def resolve_mark_line(line: str, marks: dict[int, VisualMark], width: int, heigh
         if mark is None:
             return line
         tail = m_step.group("tail") or ""
-        return f"{m_step.group('prefix')}step {m_step.group('num')} {mark.cx} {mark.cy}{tail}"
+        return f"{m_step.group('prefix')}step {m_step.group('num')} {_cx(mark.cx)} {_cy(mark.cy)}{tail}"
 
     m = _MARK_LINE_RE.match(stripped)
     if not m:
@@ -288,34 +359,37 @@ def resolve_mark_line(line: str, marks: dict[int, VisualMark], width: int, heigh
             ey = max(0, mark.y - 8)
             ew = min(width - ex, mark.w + 20)
             eh = min(height - ey, mark.h + 16)
-            return f"{prefix}ellipse {ex} {ey} {ew} {eh}{tail}"
+            gx, gy = _cx(ex), _cy(ey)
+            return f"{prefix}ellipse {gx} {gy} {_cw(ew, gx)} {_ch(eh, gy)}{tail}"
         r = min(mark.radius, max(12, min(width, height) // 3))
-        return f"{prefix}circle {mark.cx} {mark.cy} {r}{tail}"
+        return f"{prefix}circle {_cx(mark.cx)} {_cy(mark.cy)} {_cr(r)}{tail}"
     if verb == "underline":
         ux = max(0, mark.x - 4)
         uy = min(height - 4, mark.y + mark.h + 6)
         dx = max(8, min(width - ux, mark.w + 8))
-        return f"{prefix}pen {ux} {uy} {dx} 0"
+        gx, gy = _cx(ux), _cy(uy)
+        return f"{prefix}pen {gx} {gy} {_cw(dx, gx)} 0"
     if verb in ("box", "highlight", "ellipse"):
-        return f"{prefix}{verb} {mark.x} {mark.y} {mark.w} {mark.h}{tail}"
+        gx, gy = _cx(mark.x), _cy(mark.y)
+        return f"{prefix}{verb} {gx} {gy} {_cw(mark.w, gx)} {_ch(mark.h, gy)}{tail}"
     if verb in ("click", "double", "move", "point", "label"):
-        return f"{prefix}{verb} {mark.cx} {mark.cy}{tail}"
+        return f"{prefix}{verb} {_cx(mark.cx)} {_cy(mark.cy)}{tail}"
     if verb == "arrow":
         # Start the arrow cleanly offset from the target so it points inward.
         dx = -90 if mark.cx > width // 2 else 90
         dy = -70 if mark.cy > height // 2 else 70
         sx = max(8, min(width - 8, mark.cx + dx))
         sy = max(8, min(height - 8, mark.cy + dy))
-        return f"{prefix}arrow {sx} {sy} {mark.cx} {mark.cy}{tail}"
+        return f"{prefix}arrow {_cx(sx)} {_cy(sy)} {_cx(mark.cx)} {_cy(mark.cy)}{tail}"
     return line
 
 
 def prompt_hint(marks: dict[int, VisualMark]) -> str:
-    """Concise prompt hint telling the VLM how to reference visual #N tags."""
+    """Static prompt hint telling the VLM how to reference visual #N tags (KV-cache friendly)."""
     if not marks:
         return ""
     return (
-        f"Visual tags #1..#{len(marks)} are drawn on the screenshot over icons, logos, and buttons. "
+        "Visual tags #1, #2, ... are drawn on the screenshot over icons, logos, and buttons. "
         'Target any tag directly: circle #N "label", underline #N, box #N "label", click #N, double #N, arrow #N "label". '
         "Emit ONLY 1-2 commands for the exact requested item, then done. Never draw extra unrelated shapes."
     )

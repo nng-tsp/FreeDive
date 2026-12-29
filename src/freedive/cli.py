@@ -1809,6 +1809,90 @@ def exit_with_app(stdin=None) -> None:
     threading.Thread(target=watch, name="exit-with-app", daemon=True).start()
 
 
+def _mem_available_gib() -> float | None:
+    """Return Linux MemAvailable in GiB from /proc/meminfo, or None if unavailable."""
+    try:
+        with open("/proc/meminfo", encoding="utf-8") as fh:
+            for line in fh:
+                if line.startswith("MemAvailable:"):
+                    parts = line.split()
+                    if len(parts) >= 2:
+                        return int(parts[1]) / (1024.0 * 1024.0)
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def _warmup_models_serial(stt_spec: str) -> None:
+    """Serialize ONNX model warmups (STT -> OCR -> Wakeword -> TTS) on one daemon thread."""
+    import threading
+
+    def _run() -> None:
+        if stt_spec == "parakeet:v2":
+            from .audio import sherpa_local
+
+            concrete = sherpa_local._resolve_concrete_engine()
+            with sherpa_local._RECOGNIZER_LOCK:
+                already = concrete in sherpa_local._RECOGNIZERS or sherpa_local._WARMUP_STARTED
+                if not already:
+                    sherpa_local._WARMUP_STARTED = True
+            if not already:
+                try:
+                    sherpa_local.get_recognizer(concrete)
+                except Exception as exc:  # noqa: BLE001
+                    with sherpa_local._RECOGNIZER_LOCK:
+                        sherpa_local._WARMUP_STARTED = False
+                    sherpa_local._log(f"[stt] warmup error: {type(exc).__name__}: {exc}")
+
+        from . import ocr_local
+
+        if not ocr_local.is_enabled():
+            print("[ocr] disabled via FREEDIVE_OCR=0", flush=True)
+        else:
+            with ocr_local._LOCK:
+                should_run = not (ocr_local._WARMUP_STARTED or ocr_local._ENGINE is not None)
+                if should_run:
+                    ocr_local._WARMUP_STARTED = True
+            if should_run:
+                ocr_local._load_engine()
+
+        avail = _mem_available_gib()
+        if avail is not None and avail < 2.0:
+            print(
+                f"[warmup] skipping wakeword/TTS prewarm (MemAvailable={avail:.2f} GiB < 2.0 GiB)",
+                flush=True,
+            )
+            return
+
+        from .audio import tts_local, wakeword_local
+
+        if wakeword_local.is_enabled():
+            with wakeword_local._LOCK:
+                should_run = not (wakeword_local._WARMUP_STARTED or wakeword_local._SPOTTER is not None)
+                if should_run:
+                    wakeword_local._WARMUP_STARTED = True
+            if should_run:
+                wakeword_local._load_spotter()
+
+        avail = _mem_available_gib()
+        if avail is not None and avail < 2.0:
+            print(
+                f"[warmup] skipping TTS prewarm (MemAvailable={avail:.2f} GiB < 2.0 GiB)",
+                flush=True,
+            )
+            return
+
+        if tts_local.is_enabled():
+            with tts_local._LOCK:
+                should_run = not (tts_local._WARMUP_STARTED or tts_local._KOKORO is not None)
+                if should_run:
+                    tts_local._WARMUP_STARTED = True
+            if should_run:
+                tts_local._load_engine()
+
+    threading.Thread(target=_run, name="freedive-model-warmup", daemon=True).start()
+
+
 def cmd_serve(args):
     from .server import serve
 
@@ -1826,16 +1910,7 @@ def cmd_serve(args):
         print(f"note: {note}", flush=True)
     if os.environ.get("FREEDIVE_EXIT_WITH_APP") == "1":
         exit_with_app()
-    if cfg.stt == "parakeet:v2":
-        from .audio import sherpa_local
-
-        sherpa_local.warmup_async()
-    from . import ocr_local
-    from .audio import tts_local, wakeword_local
-
-    ocr_local.warmup_async()
-    tts_local.warmup_async()
-    wakeword_local.warmup_async()
+    _warmup_models_serial(cfg.stt)
     from .audio import local_speech
 
     if local_speech.is_local(cfg.stt):

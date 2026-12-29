@@ -48,6 +48,7 @@ class EnergyVAD:
     noise_escape_db: float = 10.0  # at least this far below the loudest speech
     noise_steady_db: float = 6.0  # and within this range of levels the whole time
     max_utterance_s: float = 20.0
+    pre_roll_ms: int = 300  # pre-roll buffer duration (~300 ms, sample-count based)
     noise_db: float = -60.0
     _voiced_samples: int = 0
     _silent_samples: int = 0
@@ -58,6 +59,7 @@ class EnergyVAD:
     _active: bool = False
     _buf: bytearray = field(default_factory=bytearray)
     _pre: list[bytes] = field(default_factory=list)
+    _pre_samples: int = 0
     _total_samples: int = 0
 
     @property
@@ -77,7 +79,11 @@ class EnergyVAD:
             self.noise_db = 0.95 * self.noise_db + 0.05 * db
         out: list[VADEvent] = []
         if not self._active:
-            self._pre = (self._pre + [pcm])[-10:]
+            max_pre_samples = max(1, self.pre_roll_ms * self.rate // 1000)
+            self._pre.append(pcm)
+            self._pre_samples += samples
+            while len(self._pre) > 1 and self._pre_samples - (len(self._pre[0]) // 2) >= max_pre_samples:
+                self._pre_samples -= len(self._pre.pop(0)) // 2
             self._voiced_samples = self._voiced_samples + samples if voiced else 0
             self._peak_db = max(self._peak_db, db) if voiced else -120.0
             if self._voiced_samples * 1000 >= self.start_ms * self.rate:
@@ -97,19 +103,16 @@ class EnergyVAD:
         escaped = self.noise_escape_ms > 0 and self._steady_samples * 1000 >= self.noise_escape_ms * self.rate
         if escaped:
             # That steady sound is the room now: the next request has to rise
-            # above it, and the noise alone opens nothing.
-            self.noise_db = max(self.noise_db, self._steady_hi)
+            # above it, and the noise alone opens nothing. Cap ceiling so a loud
+            # transient never locks out future speech.
+            self.noise_db = min(max(self.noise_db, self._steady_hi), -28.0)
         if (
             self._silent_samples * 1000 >= self.hangover_ms * self.rate
             or escaped
             or len(self._buf) / 2 / self.rate >= self.max_utterance_s
         ):
             out.append(VADEvent("end", bytes(self._buf), self._t))
-            self._active = False
-            self._voiced_samples = 0
-            self._peak_db = -120.0
-            self._buf = bytearray()
-            self._pre = []
+            self._reset_utterance()
         return out
 
     def utterance(self) -> bytes:
@@ -132,9 +135,22 @@ class EnergyVAD:
             self._steady_lo = self._steady_hi = db
             self._steady_samples = samples
 
+    def _reset_utterance(self) -> None:
+        self._active = False
+        self._voiced_samples = 0
+        self._silent_samples = 0
+        self._steady_samples = 0
+        self._steady_lo = 0.0
+        self._steady_hi = 0.0
+        self._peak_db = -120.0
+        self._buf = bytearray()
+        self._pre = []
+        self._pre_samples = 0
+
     def flush(self) -> list[VADEvent]:
         if self._active and self._buf:
-            self._active = False
-            pcm, self._buf = bytes(self._buf), bytearray()
+            pcm = bytes(self._buf)
+            self._reset_utterance()
             return [VADEvent("end", pcm, self._t)]
+        self._reset_utterance()
         return []

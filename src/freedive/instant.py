@@ -64,6 +64,10 @@ _SCROLL = re.compile(
     r"^scroll\s+(up|down)(?:\s+(?:by\s+)?(\d{1,3})(?:\s+(?:times|notches|steps|lines))?|\s+(a\s+(?:little\s+)?bit|a\s+little|a\s+lot|more))?$",
     re.I,
 )
+_HSCROLL = re.compile(
+    r"^scroll\s+(left|right)(?:\s+(?:by\s+)?(\d{1,3})(?:\s+(?:times|notches|steps|lines))?|\s+(a\s+(?:little\s+)?bit|a\s+little|a\s+lot|more))?$",
+    re.I,
+)
 _NUM = {"a": 1, "one": 1, "1": 1, "two": 2, "three": 3, "four": 4, "five": 5}
 _PAGE_SCROLL = re.compile(
     r"^(?:scroll|go|move)\s+(up|down)\s+(?:by\s+)?"
@@ -93,6 +97,7 @@ _SHORTCUT_PHRASES = {
     ),
     "new_tab": r"(?:open\s+)?(?:a\s+)?new\s+tab|(?:abr[ea]\s+)?(?:una\s+)?nueva\s+pesta[nñ]a",
     "undo": r"undo(?:\s+(?:that|it|this))?|deshac(?:er|e)(?:\s+eso)?",
+    "save": r"save(?:\s+(?:this|it|(?:the\s+)?(?:file|document)))?",
 }
 _SHORTCUT = re.compile("^(?:" + "|".join(f"(?P<{name}>{rx})" for name, rx in _SHORTCUT_PHRASES.items()) + ")$", re.I)
 # These keys mean something else outside a browser: cmd+r is Run in Xcode and
@@ -263,7 +268,7 @@ _WIKIPEDIA_SEARCH_RX = re.compile(
     r"^(?:(?:search\s+wikipedia\s+for|wikipedia\s+(?:search\s+)?(?:for\s+)?)(.+)|search\s+(?:for\s+)?(.+?)\s+(?:on|in)\s+wikipedia)$",
     re.I,
 )
-_WEB_SEARCH_RX = re.compile(r"^search\s+(?:the\s+web|online)\s+for\s+(.+)$", re.I)
+_WEB_SEARCH_RX = re.compile(r"^search\s+(?:(?:the\s+web|online)\s+)?for\s+(.+)$", re.I)
 # Single-space separators only so abnormal padded strings (e.g. test_padded_requests) stay None.
 _CHAIN_SPLIT_RX = re.compile(r"(?<! ) (?:and|then) (?! )|(?<! )\. (?! )", re.I)
 _MAX_CHAIN_CLAUSES = 5
@@ -344,7 +349,12 @@ def _match_web_search(raw: str) -> Intent | None:
         return Intent("open", text=url) if len(url) <= MAX_LINK_CHARS else None
     if m := _WEB_SEARCH_RX.match(raw):
         query = m.group(1).strip()
-        if not query or "\n" in query or any(q in query for q in "\"'"):
+        if (
+            not query
+            or "\n" in query
+            or any(q in query for q in "\"'")
+            or re.search(r"\b(?:on|in)\s+(?:this|the)\s+page$", query, re.I)
+        ):
             return None
         url = f"https://www.google.com/search?q={quote_plus(query)}"
         return Intent("open", text=url) if len(url) <= MAX_LINK_CHARS else None
@@ -557,6 +567,7 @@ def _linux_fast_path(low: str, app: str | None = None) -> Intent | None:
         "undo": ("control", "z"),
         "redo": ("control", "shift", "z"),
         "select all": ("control", "a"),
+        "save": ("control", "s"),
         "save file": ("control", "s"),
         "reset zoom": ("control", "0"),
         "top": ("home",),
@@ -579,7 +590,7 @@ def _shortcut_keys(name: str, platform: str | None) -> tuple[str, ...]:
         return ("cmd", "[") if mac else ("alt", "left")
     if name == "forward":
         return ("cmd", "]") if mac else ("alt", "right")
-    key = {"find": "f", "reload": "r", "new_tab": "t", "undo": "z"}[name]
+    key = {"find": "f", "reload": "r", "new_tab": "t", "undo": "z", "save": "s"}[name]
     return ("cmd" if mac else "control", key)
 
 
@@ -732,6 +743,19 @@ def _match_single(
             notches = 8 if "lot" in word else DEFAULT_NOTCHES if word == "more" else 1
         return Intent("scroll", dy=sign * notches * NOTCH_PX)
 
+    m = _HSCROLL.match(low)
+    if m:
+        sign = 1 if m.group(1) == "right" else -1
+        notches = DEFAULT_NOTCHES
+        if m.group(2):
+            notches = int(m.group(2))
+            if not 1 <= notches <= MAX_NOTCHES:
+                return None
+        elif m.group(3):
+            word = m.group(3)
+            notches = 8 if "lot" in word else DEFAULT_NOTCHES if word == "more" else 1
+        return Intent("scroll", dx=sign * notches * NOTCH_PX)
+
     m = _PAGE_SCROLL.match(low)
     if m:
         sign = 1 if m.group(1) == "down" else -1
@@ -830,7 +854,7 @@ def match(
     request = _POLITE.sub("", text.strip())
     if please := _PLEASE_SUFFIX.search(request):
         request = request[: please.start()].rstrip().removesuffix(",")
-    if match_open := re.fullmatch(r"open\s+(.+)", request, re.I):
+    if match_open := re.fullmatch(r"(?:open|go\s+to|visit)\s+(.+)", request, re.I):
         rest = match_open[1]
         quoted = _quoted(rest)
         if quoted is not None or not any(c.isspace() for c in rest):

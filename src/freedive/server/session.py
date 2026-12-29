@@ -7,6 +7,7 @@ import json
 import math
 import os
 import re
+import shutil
 import signal
 import struct
 import subprocess
@@ -42,7 +43,7 @@ from ..audio.stt import AudioTooLong, MissingSTTKey, SpeechOff, make_stt, voice_
 from ..audio.utterance import clean_transcript, heard_speech, is_stop
 from ..brain import BrainConfig
 from ..brain.loop import REFUSED_STUCK
-from ..brain.prompt import BACKGROUND_HINT
+from ..brain.prompt import BACKGROUND_HINT, is_compact_model
 from ..commands import PIXELS
 from ..config import split_spec
 from ..platforms import PLATFORMS, resolve_platform  # `platform` in session.create (platforms.py)
@@ -470,6 +471,114 @@ def with_overlay_cursor_sync(lines: list[str] | tuple[str, ...], mode: str) -> l
             if end_move != start_move:
                 out.append(end_move)
     return out
+
+
+def _match_ax_element(table, query: str) -> tuple[int, int, int, int, str, float] | None:
+    """Zero-LLM AX-tree lookup (<0.1 ms) matching `query` against title/label/help."""
+    if table is None or not getattr(table, "elements", None) or not query:
+        return None
+    q = re.sub(r"\s+", " ", query.strip().lower())
+    if not q:
+        return None
+    best: tuple[float, int, int, int, int, str] | None = None
+    for el in table.elements.values():
+        if el.get("enabled") is False:
+            continue
+        x, y, w, h = el.get("x"), el.get("y"), el.get("w"), el.get("h")
+        if not (isinstance(x, int) and isinstance(y, int) and isinstance(w, int) and isinstance(h, int) and w > 0 and h > 0):
+            continue
+        layer_bonus = 0.2 if el.get("layer") else 0.0
+        for field_idx, key in enumerate(("title", "label", "help")):
+            raw = el.get(key)
+            if not isinstance(raw, str) or not raw.strip():
+                continue
+            cand = re.sub(r"\s+", " ", raw.strip().lower())
+            score = 0.0
+            if cand == q:
+                score = 3.0 - field_idx * 0.05
+            elif re.search(rf"(?<!\w){re.escape(q)}(?!\w)", cand):
+                tight = len(q) / max(len(cand), 1)
+                score = 2.0 + 0.5 * tight - field_idx * 0.05
+            if score >= 2.0:
+                score += layer_bonus
+                if best is None or score > best[0]:
+                    best = (score, x, y, w, h, raw.strip())
+    if best is None:
+        return None
+    _, x, y, w, h, matched = best
+    return (x, y, w, h, matched, 1.0)
+
+
+async def _run_short_cmd(*args: str, timeout_s: float = 0.15) -> str:
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *args,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        try:
+            async with asyncio.timeout(timeout_s):
+                out, _ = await proc.communicate()
+            return out.decode("utf-8", errors="replace").strip() if proc.returncode == 0 else ""
+        except TimeoutError:
+            with suppress(ProcessLookupError):
+                proc.kill()
+            return ""
+    except OSError:
+        return ""
+
+
+async def _detect_focused_app_linux() -> str | None:
+    """Cross-DE focused app detection on Linux (Niri, Hyprland, Sway, KDE, X11)."""
+    if socket := os.environ.get("NIRI_SOCKET"):
+        if app := await focused_app(socket):
+            return app
+    if os.environ.get("HYPRLAND_INSTANCE_SIGNATURE") and shutil.which("hyprctl"):
+        raw = await _run_short_cmd("hyprctl", "activewindow", "-j")
+        if raw:
+            try:
+                info = json.loads(raw)
+                cls = info.get("class") or info.get("initialClass")
+                if isinstance(cls, str) and cls.strip():
+                    return cls.strip()
+            except ValueError:
+                pass
+    if os.environ.get("SWAYSOCK") and shutil.which("swaymsg"):
+        raw = await _run_short_cmd("swaymsg", "-t", "get_tree")
+        if raw:
+            try:
+                stack = [json.loads(raw)]
+                while stack:
+                    node = stack.pop()
+                    if not isinstance(node, dict):
+                        continue
+                    if node.get("focused"):
+                        app_id = node.get("app_id") or (node.get("window_properties") or {}).get("class")
+                        if isinstance(app_id, str) and app_id.strip():
+                            return app_id.strip()
+                    stack.extend(node.get("nodes") or ())
+                    stack.extend(node.get("floating_nodes") or ())
+            except ValueError:
+                pass
+    if shutil.which("kdotool"):
+        wid = await _run_short_cmd("kdotool", "getactivewindow")
+        if wid:
+            cls = await _run_short_cmd("kdotool", "getwindowclassname", wid)
+            if cls:
+                return cls.splitlines()[0].strip()
+    if os.environ.get("DISPLAY") and shutil.which("xdotool"):
+        cls = await _run_short_cmd("xdotool", "getactivewindow", "getwindowclassname")
+        if cls:
+            return cls.splitlines()[0].strip()
+    if os.environ.get("DISPLAY") and shutil.which("xprop"):
+        root_out = await _run_short_cmd("xprop", "-root", "_NET_ACTIVE_WINDOW")
+        m = re.search(r"0x[0-9a-fA-F]+", root_out)
+        if m and m.group(0) != "0x0":
+            wm_out = await _run_short_cmd("xprop", "-id", m.group(0), "WM_CLASS")
+            quoted = re.findall(r'"([^"]+)"', wm_out)
+            if quoted:
+                return quoted[-1].strip()
+    return None
 
 
 class Session:
@@ -1393,20 +1502,26 @@ class Session:
                 draw_visible="draw.visible" in self.capabilities and not self.local,
             ),
         )
+        compact = is_compact_model(getattr(b.provider, "name", ""))
         if planning and not self.local and self.mode == "background" and resolve_platform(self.platform) == "macos":
             b.hints.append(BACKGROUND_HINT)
         if planning and not self.local and resolve_platform(self.platform) == "linux":
-            b.hints.append(
-                "On Linux Wayland (Niri), use `open \"<app or folder>\"` (e.g. `open \"chromium\"`, "
-                "`open \"downloads\"`, `open \"https://cachyos.org\"`) to open or focus apps, folders, files, "
-                "and URLs. You CAN also trigger Niri compositor shortcuts directly via `press super+<key>` "
-                "(or `press cmd+<key>`): e.g. `press super+2` (workspace 2), `press super+o` (overview), "
-                "`press super+q` (close window), `press super+f` (maximize column), `press super+shift+f` "
-                "(fullscreen), `press super+t` (toggle floating), `press super+h/j/k/l` (focus window/column), "
-                "`press super+ctrl+2` (move column to workspace 2). FreeDive executes Super/Mod binds via "
-                "`niri msg action` automatically. If a spoken command looks garbled or ambiguous (like random "
-                "short words), NEVER close windows or run destructive shortcuts — ask the user to repeat using say."
-            )
+            if compact:
+                b.hints.append(
+                    'Linux: use open "<app or URL>" for apps/URLs; press super+2/o/q/f for workspaces/windows.'
+                )
+            else:
+                b.hints.append(
+                    "On Linux Wayland (Niri), use `open \"<app or folder>\"` (e.g. `open \"chromium\"`, "
+                    "`open \"downloads\"`, `open \"https://cachyos.org\"`) to open or focus apps, folders, files, "
+                    "and URLs. You CAN also trigger Niri compositor shortcuts directly via `press super+<key>` "
+                    "(or `press cmd+<key>`): e.g. `press super+2` (workspace 2), `press super+o` (overview), "
+                    "`press super+q` (close window), `press super+f` (maximize column), `press super+shift+f` "
+                    "(fullscreen), `press super+t` (toggle floating), `press super+h/j/k/l` (focus window/column), "
+                    "`press super+ctrl+2` (move column to workspace 2). FreeDive executes Super/Mod binds via "
+                    "`niri msg action` automatically. If a spoken command looks garbled or ambiguous (like random "
+                    "short words), NEVER close windows or run destructive shortcuts — ask the user to repeat using say."
+                )
         if planning and self.draw_notes:
             b.hints.extend(self.draw_notes)
             self.draw_notes = []
@@ -1415,23 +1530,27 @@ class Session:
         # element table. drive_consent is not the planner's business either.
         state_hint = {k: v for k, v in self.state.items() if k not in ("ax_focus", "drive_consent")}
         if state_hint:
-            b.hints.append("Client state (untrusted): " + json.dumps(state_hint)[:1024])
+            state_cap = 256 if compact else 1024
+            b.hints.append("Client state (untrusted): " + json.dumps(state_hint)[:state_cap])
         if planning:
             combined_memory = "\n\n".join(
                 part for part in (self.memory, self.instance_memory.prompt_text()) if part
             )
             if combined_memory:
+                if compact:
+                    combined_memory = combined_memory[:400]
                 hint = memory_hint(combined_memory)
                 b.hints.append(hint)
                 b.private_hints.append(hint)  # in the prompt, never in the run log
         if planning and not guide and (earlier := self.history):
-            hint = history_hint(earlier)
+            hint = history_hint(earlier[-2:] if compact else earlier)
             b.hints.append(hint)
             b.private_hints.append(hint)  # like the memory: in the prompt, never in the run log
         if guide and self.guide_history:
+            keep_guide = 2 if compact else GUIDE_HISTORY
             b.hints.append(
                 "Earlier in this conversation (oldest first):\n"
-                + "\n".join(f"- User asked: {q!r}; you answered: {a}" for q, a in self.guide_history[-GUIDE_HISTORY:])
+                + "\n".join(f"- User asked: {q!r}; you answered: {a}" for q, a in self.guide_history[-keep_guide:])
             )
         return b
 
@@ -1511,10 +1630,15 @@ class Session:
             front = self.state.get("frontmost_app")
             app = self.target_app or (front if isinstance(front, str) else None)
             if (
-                not app and self.local_mic is not None and (socket := os.environ.get("NIRI_SOCKET"))
-                and re.search(r"\b(tab|refresh|reload|back|forward|find|bar|bookmark|downloads|history)\b", text, re.I)
+                not app
+                and resolve_platform(self.platform) == "linux"
+                and re.search(
+                    r"\b(tab|refresh|reload|back|forward|find|bar|bookmark|downloads|history|zoom|private|incognito|top|bottom)\b",
+                    text,
+                    re.I,
+                )
             ):
-                app = await focused_app(socket)
+                app = await _detect_focused_app_linux()
             intent = instant.match(
                 text, last_scroll=self.last_scroll, now=self.clock.now(), platform=self.platform, app=app
             )
@@ -1579,12 +1703,19 @@ class Session:
                         summary = ", ".join(h["name"] for h in hits[:5])
                         return await self.run_local_reply(text, f"Found: {summary}", tag="files", user=user)
             if (ocr_cmd := ocr_local.parse_ocr_intent(text)) is not None:
+                eff_mode = mode or self.mode
+                # Zero-LLM AX-tree grounding (<0.1 ms): resolves icon-only buttons &
+                # controls directly before falling back to OCR or VLM.
+                if (ax_bbox := _match_ax_element(self.elements.latest, ocr_cmd[1])) is not None:
+                    ax_lines = ocr_local.plan_ocr_lines(ocr_cmd[0], ax_bbox, mode=eff_mode)
+                    if ax_lines:
+                        ax_intent = instant.Intent(kind="chain", lines=tuple(ax_lines))
+                        return self.start_instant(text, ax_intent, mode, decider, user=user)
                 frame = self.ring.newest()
                 frame_bytes = getattr(frame, "jpeg", None) or getattr(frame, "bytes", None)
                 if frame is not None and frame_bytes:
                     bbox = await asyncio.to_thread(ocr_local.find_text_bbox, frame_bytes, ocr_cmd[1])
                     if bbox is not None:
-                        eff_mode = mode or self.mode
                         ocr_lines = ocr_local.plan_ocr_lines(ocr_cmd[0], bbox, mode=eff_mode)
                         if ocr_lines:
                             ocr_intent = instant.Intent(kind="chain", lines=tuple(ocr_lines))

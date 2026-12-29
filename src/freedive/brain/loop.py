@@ -25,12 +25,15 @@ from ..act.mapping import Mapping
 from ..clock import ActionTiming, SessionClock
 from .. import draw
 from ..commands import (
+    COORD_VERBS,
     GUIDE_VERBS,
     MAX_LABEL_CHARS,
     MAX_STROKE_POINTS,
     MAX_STROKES_PER_TURN,
     MUTATING,
     NORM1000,
+    PIXELS,
+    RECT_VERBS,
     VERBS,
     VERB_ALIASES,
     Command,
@@ -40,6 +43,7 @@ from ..commands import (
     coordinate_space,
     element_name,
     element_describe,
+    format_command,
     parse_line,
     quote,
 )
@@ -55,6 +59,7 @@ from ..providers.base import (
     next_step,
     unreadable_reply,
 )
+from ..providers.openai_compatible import local_vlm_image_dims
 from ..redact import error_text
 from ..safety.gate import (
     AX_FOCUS_FAILED,
@@ -186,6 +191,61 @@ def clean_command_line(line: str) -> str | None:
     return s
 
 
+_SINGLE_SLOT_LOCAL_VENDORS = frozenset({"embedded_local", "ollama", "lmstudio"})
+
+
+def _is_single_slot_local_provider(provider: object) -> bool:
+    """True for local endpoints that typically run single-slot (--parallel 1)."""
+    vendor = getattr(provider, "vendor", "")
+    if not isinstance(vendor, str) or not vendor:
+        pname = getattr(provider, "name", "")
+        vendor = pname.split(":", 1)[0] if isinstance(pname, str) and ":" in pname else ""
+    return vendor.strip().lower() in _SINGLE_SLOT_LOCAL_VENDORS
+
+
+def _rescale_command_to_frame(cmd: Command, sent_w: int, sent_h: int, width: int, height: int) -> Command:
+    """Scale PIXEL-space command coordinates from downscaled VLM image dims back to full frame pixels."""
+    if sent_w <= 0 or sent_h <= 0 or (sent_w == width and sent_h == height):
+        return cmd
+    if "el" in cmd.args or cmd.verb in ("el_press", "el_type", "el_focus"):
+        return cmd
+    if cmd.verb not in COORD_VERBS and cmd.verb not in draw.DRAW_VERBS:
+        return cmd
+    sx = width / float(sent_w)
+    sy = height / float(sent_h)
+
+    def _rx(v: int) -> int:
+        return max(0, min(width - 1, int(round(v * sx))))
+
+    def _ry(v: int) -> int:
+        return max(0, min(height - 1, int(round(v * sy))))
+
+    a = dict(cmd.args)
+    for kx, ky in (("x", "y"), ("x1", "y1"), ("x2", "y2")):
+        if kx in a:
+            a[kx], a[ky] = _rx(a[kx]), _ry(a[ky])
+    if "w" in a and "h" in a and (cmd.verb in RECT_VERBS or cmd.verb in draw.DRAW_VERBS):
+        a["w"] = max(1, min(width - a.get("x", 0), int(round(a["w"] * sx))))
+        a["h"] = max(1, min(height - a.get("y", 0), int(round(a["h"] * sy))))
+    if "r" in a:
+        a["r"] = max(1, int(round(a["r"] * ((sx + sy) * 0.5))))
+    if "pts" in a:
+        a["pts"] = [[_rx(px), _ry(py)] for px, py in a["pts"]]
+    if "moves" in a:
+        gx, gy = cmd.args["x"], cmd.args["y"]
+        x, y = a["x"], a["y"]
+        moves = []
+        for dx, dy in a["moves"]:
+            gx, gy = gx + dx, gy + dy
+            nx, ny = _rx(gx), _ry(gy)
+            moves.append([nx - x, ny - y])
+            x, y = nx, ny
+        a["moves"] = moves
+    out = Command(cmd.verb, a, cmd.raw, cmd.index, source=cmd.source or cmd.raw)
+    out.raw = format_command(out)
+    return out
+
+
 class SanitizingLineParser:
     """Wraps `LineParser` with incremental `<think>`/`<thought>`/`<thinking>` stripping
     and markdown/prose line normalization so all providers parse identically."""
@@ -195,6 +255,8 @@ class SanitizingLineParser:
         *,
         width: int | None = None,
         height: int | None = None,
+        sent_width: int | None = None,
+        sent_height: int | None = None,
         space: str = "pixels",
         elements=None,
         som_marks=None,
@@ -203,6 +265,9 @@ class SanitizingLineParser:
         self._raw_buf = ""
         self._width = width or 1280
         self._height = height or 720
+        self._sent_width = sent_width or self._width
+        self._sent_height = sent_height or self._height
+        self._space = space
         self._som_marks = som_marks or {}
         self._parser = LineParser(width=width, height=height, space=space, elements=elements)
 
@@ -226,9 +291,26 @@ class SanitizingLineParser:
         cleaned = clean_command_line(line)
         if cleaned is None:
             return []
+        from_som = False
         if self._som_marks:
-            cleaned = som_local.resolve_mark_line(cleaned, self._som_marks, self._width, self._height)
-        return self._parser.feed(cleaned + "\n")
+            resolved = som_local.resolve_mark_line(
+                cleaned, self._som_marks, self._width, self._height, space=self._space
+            )
+            from_som = resolved != cleaned
+            cleaned = resolved
+        parsed = self._parser.feed(cleaned + "\n")
+        if (
+            not from_som
+            and self._space == PIXELS
+            and (self._sent_width != self._width or self._sent_height != self._height)
+        ):
+            parsed = [
+                _rescale_command_to_frame(p, self._sent_width, self._sent_height, self._width, self._height)
+                if isinstance(p, Command)
+                else p
+                for p in parsed
+            ]
+        return parsed
 
     def feed(self, chunk: str) -> list[Parsed]:
         clean = self._think.feed(chunk)
@@ -251,12 +333,7 @@ class SanitizingLineParser:
             out.extend(self._consume_line(line))
         rem, self._raw_buf = self._raw_buf, ""
         if rem.strip():
-            cleaned = clean_command_line(rem)
-            if cleaned is not None:
-                if self._som_marks:
-                    cleaned = som_local.resolve_mark_line(cleaned, self._som_marks, self._width, self._height)
-                out.extend(self._parser.feed(cleaned))
-                out.extend(self._parser.flush())
+            out.extend(self._consume_line(rem))
         return out
 
 
@@ -1900,6 +1977,11 @@ class Brain:
                 f"Zooms from the previous turn use pixel bounds (left, top, right, bottom). {zooms}."
             )
         cursor_px = self._cursor_px(frame)
+        sent_w, sent_h = (
+            local_vlm_image_dims(frame.width, frame.height, self.provider)
+            if self.space == PIXELS
+            else (frame.width, frame.height)
+        )
         a = self.tasks.get(self.note_task_id) if self.note_task_id is not None else self.tasks.active()
         parts = dict(
             task=self.task,
@@ -1920,6 +2002,7 @@ class Brain:
             elements_truncated=bool(table and table.truncated),
             guide=self.cfg.guide,
             app_notes=self.app_notes.for_app(self.notes_app()) if self.app_notes else None,
+            image_size=(sent_w, sent_h) if (sent_w, sent_h) != (frame.width, frame.height) else None,
         )
         context = build_context(**parts)
         # Private hints (the user's memory) and per-app notes reach the model but never the run log.
@@ -1972,6 +2055,8 @@ class Brain:
         parser = SanitizingLineParser(
             width=frame.width,
             height=frame.height,
+            sent_width=sent_w,
+            sent_height=sent_h,
             space=self.space,
             elements=table if table else None,
             som_marks=som_marks,
@@ -2588,6 +2673,7 @@ class Brain:
                 and self.cfg.early_done_threshold is not None
                 and self.decider is not None
                 and not self.cfg.dry_run
+                and not _is_single_slot_local_provider(self.provider)
             ):
                 # Overlap: the planner starts on the same frame while step_done
                 # judges it; the planner's commands wait for the answer.

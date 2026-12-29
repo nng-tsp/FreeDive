@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 _LOCK = threading.Lock()
+_SYNTH_LOCK = threading.Lock()
 _KOKORO: Any = None
 _WARMUP_STARTED = False
 _WARMUP_DONE = False
@@ -74,7 +75,17 @@ def clean_for_speech(text: str) -> str:
     s = s.replace("\n", ". ")
     s = _WS_RE.sub(" ", s).strip()
     s = re.sub(r"\.\s*\.", ".", s)
-    return s[:1200]
+    if len(s) > 1200:
+        head = s[:1200]
+        sent_end = max(head.rfind(". "), head.rfind("! "), head.rfind("? "))
+        if sent_end >= 400:
+            s = head[: sent_end + 1]
+        elif head[-1] in ".!?":
+            s = head
+        else:
+            word_end = head.rfind(" ")
+            s = head[:word_end].rstrip(" ,;:") if word_end > 0 else head
+    return s
 
 
 def configured_voice() -> str:
@@ -243,7 +254,7 @@ def synthesize_wav(
     *,
     voice: str | None = None,
     speed: float | None = None,
-    lang: str = "en-us",
+    lang: str | None = None,
 ) -> bytes | None:
     """Synthesize ``text`` to WAV bytes using Kokoro ONNX, or None if unavailable."""
     cleaned = clean_for_speech(text)
@@ -257,7 +268,9 @@ def synthesize_wav(
 
         chosen = (voice or "").strip() or configured_voice()
         chosen_speed = configured_speed() if speed is None else max(0.6, min(1.6, float(speed)))
-        samples, sample_rate = engine.create(cleaned, voice=chosen, speed=chosen_speed, lang=lang)
+        resolved_lang = (lang or "").strip() or ("en-gb" if chosen.startswith(("bf_", "bm_")) else "en-us")
+        with _SYNTH_LOCK:
+            samples, sample_rate = engine.create(cleaned, voice=chosen, speed=chosen_speed, lang=resolved_lang)
         pcm = np.clip(np.asarray(samples, dtype=np.float32), -1.0, 1.0)
         pcm16 = (pcm * 32767.0).astype("<i2").tobytes()
         buf = io.BytesIO()
@@ -269,6 +282,15 @@ def synthesize_wav(
         return buf.getvalue()
     except Exception:  # noqa: BLE001
         return None
+
+
+def _wav_duration_s(wav: bytes) -> float:
+    try:
+        with wave.open(io.BytesIO(wav), "rb") as wf:
+            rate = wf.getframerate()
+            return (wf.getnframes() / rate) if rate > 0 else 0.0
+    except Exception:  # noqa: BLE001
+        return 0.0
 
 
 def _player_command() -> list[str] | None:
@@ -323,7 +345,8 @@ def stop_speaking() -> None:
         _PLAY_PROC = None
         if proc is not None:
             _LAST_SPOKE_AT = time.monotonic()
-    _reap_proc(proc)
+    if proc is not None:
+        threading.Thread(target=_reap_proc, args=(proc,), name="freedive-tts-reap", daemon=True).start()
 
 
 def speak_async(text: str, *, voice: str | None = None, speed: float | None = None) -> bool:
@@ -340,13 +363,18 @@ def speak_async(text: str, *, voice: str | None = None, speed: float | None = No
         gen = _PLAY_GEN
         prev = _PLAY_PROC
         _PLAY_PROC = None
-    _reap_proc(prev)
+    if prev is not None:
+        threading.Thread(target=_reap_proc, args=(prev,), name="freedive-tts-reap", daemon=True).start()
 
     def _run() -> None:
         global _PLAY_PROC, _LAST_SPOKE_AT
+        with _PLAY_LOCK:
+            if gen != _PLAY_GEN:
+                return
         wav = synthesize_wav(cleaned, voice=voice, speed=speed)
         if not wav:
             return
+        play_timeout = max(30.0, _wav_duration_s(wav) + 10.0)
         with _PLAY_LOCK:
             if gen != _PLAY_GEN:
                 return
@@ -361,7 +389,7 @@ def speak_async(text: str, *, voice: str | None = None, speed: float | None = No
                 return
             _PLAY_PROC = proc
         try:
-            proc.communicate(input=wav, timeout=30)
+            proc.communicate(input=wav, timeout=play_timeout)
         except Exception:  # noqa: BLE001
             _reap_proc(proc)
         finally:

@@ -23,6 +23,32 @@ OLLAMA_THINK_OFF = {"reasoning_effort": "none", "think": False}
 
 
 LOCAL_VLM_MAX_DIM = 896  # Native Gemma 3 / SigLIP vision size — 3-4x faster CPU prefill.
+_LOCAL_VLM_VENDORS = frozenset({"embedded_local", "ollama", "lmstudio", "vllm"})
+
+
+def is_local_vlm_provider(provider_or_name: object) -> bool:
+    """True when the provider is a local OpenAI-compatible endpoint that downscales frames."""
+    fn = getattr(provider_or_name, "_is_local_endpoint", None)
+    if callable(fn):
+        try:
+            return bool(fn())
+        except Exception:
+            pass
+    name = provider_or_name if isinstance(provider_or_name, str) else getattr(provider_or_name, "name", "")
+    if not isinstance(name, str) or not name.strip():
+        return False
+    vendor = name.split(":", 1)[0].strip().lower()
+    return vendor in _LOCAL_VLM_VENDORS
+
+
+def local_vlm_image_dims(width: int, height: int, provider_name: object) -> tuple[int, int]:
+    """Return the exact ``(sent_w, sent_h)`` delivered to a local VLM after downscaling."""
+    if width <= 0 or height <= 0:
+        return (width, height)
+    if not is_local_vlm_provider(provider_name) or max(width, height) <= LOCAL_VLM_MAX_DIM:
+        return (width, height)
+    scale = LOCAL_VLM_MAX_DIM / float(max(width, height))
+    return (max(1, int(round(width * scale))), max(1, int(round(height * scale))))
 
 
 def _image_data_url(frame: Frame, *, local_fast: bool) -> str:
@@ -118,6 +144,10 @@ class OpenAICompatibleProvider:
 
     def payload(self, messages: list[Message], images: Sequence[Frame], max_tokens: int) -> dict:
         p = build_payload(self.model, messages, images, max_tokens, local_fast=self._is_local_endpoint())
+        if self.vendor == "embedded_local":
+            p["cache_prompt"] = True
+        if is_ollama(self.vendor, self.base_url):
+            p["keep_alive"] = "15m"
         if self.think_off:
             p.update(OLLAMA_THINK_OFF)
         elif self.reasoning_effort:

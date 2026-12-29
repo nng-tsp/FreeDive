@@ -35,6 +35,11 @@ from typing import Callable
 
 import httpx
 
+try:
+    import numpy as _np
+except ImportError:  # pragma: no cover - optional speedup
+    _np = None
+
 SAMPLE_RATE = 16_000
 WINDOW_SAMPLES = 512  # 32 ms at 16 kHz (Silero VAD native window)
 WINDOW_BYTES = WINDOW_SAMPLES * 2
@@ -45,7 +50,7 @@ TRAILING_PAD_SAMPLES = int(SAMPLE_RATE * TRAILING_PAD_S)
 PTT_PREROLL_S = 0.30  # 300 ms circular pre-roll so PTT never clips the first syllable
 PTT_PREROLL_SAMPLES = int(SAMPLE_RATE * PTT_PREROLL_S)
 DEFAULT_VAD_THRESHOLD = 0.45
-DEFAULT_MIN_SILENCE_S = 0.75
+DEFAULT_MIN_SILENCE_S = 0.52
 DEFAULT_MIN_SPEECH_S = 0.15
 DEFAULT_MAX_SPEECH_S = 10.0
 BUFFER_SIZE_S = 60.0
@@ -107,7 +112,7 @@ ENGINE_SPECS: dict[str, dict[str, object]] = {
 }
 
 # Fast-first primary order for Auto Hybrid; accuracy-first fallback order.
-_AUTO_PRIMARY_ORDER = ("parakeet_v3", "parakeet_v2", "sensevoice", "moonshine_v2", "whisper_small_en")
+_AUTO_PRIMARY_ORDER = ("sensevoice", "moonshine_v2", "parakeet_v3", "parakeet_v2", "whisper_small_en")
 _AUTO_FALLBACK_ORDER = ("parakeet_v3", "parakeet_v2", "whisper_small_en", "sensevoice", "moonshine_v2")
 _HIGH_ACCURACY_ENGINES = frozenset({"parakeet_v3", "parakeet_v2", "whisper_small_en"})
 _MAX_LOADED_RECOGNIZERS = 2
@@ -117,7 +122,6 @@ _ECHO_GATE_RMS = 0.065
 _PTT_DOUBLE_TAP_S = 0.45
 
 DEFAULT_STT_ALIASES: dict[str, str] = {
-    "chrome": "chromium",
     "google chrome": "chromium",
     "sky dive": "SkyDev",
     "skydive": "SkyDev",
@@ -125,18 +129,19 @@ DEFAULT_STT_ALIASES: dict[str, str] = {
     "skylight": "SkyDev",
     "neary": "niri",
     "neery": "niri",
-    "nearly": "niri",
     "free dive": "freedive",
 }
 
 _DOWNLOAD_LOCK = threading.Lock()
 _RECOGNIZER_LOCK = threading.Lock()
+_ENGINE_LOAD_LOCKS: dict[str, threading.Lock] = {}
+_BREAKER_LOCK = threading.Lock()
 _RECOGNIZER = None
 _RECOGNIZERS: collections.OrderedDict[str, object] = collections.OrderedDict()
 _ENGINE_FAILURES: dict[str, int] = {}
 _ENGINE_COOLDOWN_UNTIL: dict[str, float] = {}
-_WARMUP_STARTED = False
-_SECONDARY_WARMUP_STARTED = False
+_WARMUP_STARTED: set[str] = set()
+_SECONDARY_WARMUP_STARTED: set[str] = set()
 _CHIME_WAV: bytes | None = None
 _WORKER_POOL = ThreadPoolExecutor(max_workers=1, thread_name_prefix="freedive-stt")
 import atexit as _atexit
@@ -191,27 +196,33 @@ def engine_cached(engine: str) -> bool:
 
 
 def _engine_tripped(engine: str) -> bool:
-    until = _ENGINE_COOLDOWN_UNTIL.get(engine, 0.0)
-    if until <= 0.0:
-        return False
-    if time.monotonic() >= until:
-        _ENGINE_COOLDOWN_UNTIL.pop(engine, None)
-        _ENGINE_FAILURES[engine] = 0
-        return False
-    return True
+    with _BREAKER_LOCK:
+        until = _ENGINE_COOLDOWN_UNTIL.get(engine, 0.0)
+        if until <= 0.0:
+            return False
+        if time.monotonic() >= until:
+            _ENGINE_COOLDOWN_UNTIL.pop(engine, None)
+            _ENGINE_FAILURES[engine] = 0
+            return False
+        return True
 
 
 def _record_engine_failure(engine: str) -> None:
-    count = _ENGINE_FAILURES.get(engine, 0) + 1
-    _ENGINE_FAILURES[engine] = count
-    if count >= _CIRCUIT_BREAKER_THRESHOLD:
-        _ENGINE_COOLDOWN_UNTIL[engine] = time.monotonic() + _CIRCUIT_BREAKER_COOLDOWN_S
-        _log(f"[stt] circuit breaker opened for {engine} ({count} consecutive failures; cooldown {_CIRCUIT_BREAKER_COOLDOWN_S:.0f}s)")
+    tripped_count: int | None = None
+    with _BREAKER_LOCK:
+        count = _ENGINE_FAILURES.get(engine, 0) + 1
+        _ENGINE_FAILURES[engine] = count
+        if count >= _CIRCUIT_BREAKER_THRESHOLD:
+            _ENGINE_COOLDOWN_UNTIL[engine] = time.monotonic() + _CIRCUIT_BREAKER_COOLDOWN_S
+            tripped_count = count
+    if tripped_count is not None:
+        _log(f"[stt] circuit breaker opened for {engine} ({tripped_count} consecutive failures; cooldown {_CIRCUIT_BREAKER_COOLDOWN_S:.0f}s)")
 
 
 def _record_engine_success(engine: str) -> None:
-    _ENGINE_FAILURES[engine] = 0
-    _ENGINE_COOLDOWN_UNTIL.pop(engine, None)
+    with _BREAKER_LOCK:
+        _ENGINE_FAILURES[engine] = 0
+        _ENGINE_COOLDOWN_UNTIL.pop(engine, None)
 
 
 def _system_ram_gib() -> float:
@@ -395,33 +406,41 @@ def get_recognizer(engine: str | None = None):
             rec = _RECOGNIZERS[concrete]
             _RECOGNIZER = rec
             return rec
+        eng_lock = _ENGINE_LOAD_LOCKS.setdefault(concrete, threading.Lock())
+    with eng_lock:
+        with _RECOGNIZER_LOCK:
+            if concrete in _RECOGNIZERS:
+                _RECOGNIZERS.move_to_end(concrete)
+                rec = _RECOGNIZERS[concrete]
+                _RECOGNIZER = rec
+                return rec
         _, edir = ensure_models(concrete)
         t0 = time.perf_counter()
         rec = _build_recognizer(concrete, edir)
-        _RECOGNIZERS[concrete] = rec
-        while len(_RECOGNIZERS) > _MAX_LOADED_RECOGNIZERS:
-            _RECOGNIZERS.popitem(last=False)
-        _RECOGNIZER = rec
+        with _RECOGNIZER_LOCK:
+            _RECOGNIZERS[concrete] = rec
+            _RECOGNIZERS.move_to_end(concrete)
+            while len(_RECOGNIZERS) > _MAX_LOADED_RECOGNIZERS:
+                _RECOGNIZERS.popitem(last=False)
+            _RECOGNIZER = rec
         _log(f"[stt] loaded {concrete} ({ENGINE_SPECS[concrete]['dir']}) in {round((time.perf_counter() - t0) * 1000)}ms")
         return rec
 
 
 def warmup_async() -> None:
     """Warm/load the active STT recognizer on a background daemon thread (idempotent)."""
-    global _WARMUP_STARTED
     concrete = _resolve_concrete_engine()
     with _RECOGNIZER_LOCK:
-        if concrete in _RECOGNIZERS or _WARMUP_STARTED:
+        if concrete in _RECOGNIZERS or concrete in _WARMUP_STARTED:
             return
-        _WARMUP_STARTED = True
+        _WARMUP_STARTED.add(concrete)
 
     def _run() -> None:
         try:
             get_recognizer(concrete)
         except Exception as exc:
-            global _WARMUP_STARTED
             with _RECOGNIZER_LOCK:
-                _WARMUP_STARTED = False
+                _WARMUP_STARTED.discard(concrete)
             _log(f"[stt] warmup error: {type(exc).__name__}: {exc}")
 
     threading.Thread(target=_run, name="freedive-stt-warmup", daemon=True).start()
@@ -462,23 +481,25 @@ def _build_ready_chime_wav(sample_rate: int = SAMPLE_RATE) -> bytes:
 
 
 def play_ready_chime() -> None:
-    """Play a gentle non-blocking ready chime via `pw-play` (or `paplay` fallback)."""
-    players = [p for p in (shutil.which("pw-play"), shutil.which("paplay"), shutil.which("aplay")) if p]
-    if not players:
+    """Play a gentle non-blocking ready chime via `pw-play -` (or `paplay`/`aplay` fallback)."""
+    cmds: list[list[str]] = []
+    if p := shutil.which("pw-play"):
+        cmds.append([p, "-"])
+    if p := shutil.which("paplay"):
+        cmds.append([p, "-"])
+    if p := shutil.which("aplay"):
+        cmds.append([p, "-q", "-"])
+    if not cmds:
         return
 
     def _play() -> None:
-        tmp_path: str | None = None
         try:
             data = _build_ready_chime_wav()
-            with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
-                tmp.write(data)
-                tmp_path = tmp.name
-            for player in players:
+            for cmd in cmds:
                 try:
                     res = subprocess.run(
-                        [player, tmp_path],
-                        stdin=subprocess.DEVNULL,
+                        cmd,
+                        input=data,
                         stdout=subprocess.DEVNULL,
                         stderr=subprocess.DEVNULL,
                         timeout=3.0,
@@ -490,12 +511,6 @@ def play_ready_chime() -> None:
                     continue
         except Exception:
             pass
-        finally:
-            if tmp_path:
-                try:
-                    os.unlink(tmp_path)
-                except OSError:
-                    pass
 
     threading.Thread(target=_play, name="freedive-ready-chime", daemon=True).start()
 
@@ -522,10 +537,12 @@ def make_vad(
     return sherpa_onnx.VoiceActivityDetector(cfg, buffer_size_in_seconds=BUFFER_SIZE_S)
 
 
-def pcm16_to_floats(pcm: bytes) -> list[float]:
+def pcm16_to_floats(pcm: bytes):
     n = len(pcm) - (len(pcm) % 2)
     if n <= 0:
-        return []
+        return _np.empty(0, dtype=_np.float32) if _np is not None else []
+    if _np is not None:
+        return _np.frombuffer(pcm[:n], dtype="<i2").astype(_np.float32) * _np.float32(1.0 / 32768.0)
     arr = array.array("h")
     arr.frombytes(pcm[:n])
     return [s / 32768.0 for s in arr]
@@ -552,6 +569,11 @@ def _drain_stderr(stream) -> None:
             pass
 
 
+_NOISE_TAG_RE = re.compile(
+    r"(?:\[(?:blank_audio|music|applause|silence|noise|laughter|coughing?)\]"
+    r"|\((?:music|applause|silence|noise|laughter|coughing?|blank_audio)\))",
+    re.I,
+)
 _FILLER_LEAD_RE = re.compile(
     r"^(?:(?:um+|uh+|er+m?|ah+|hmm+|you know|i mean)\b[,\s]*)+(?=[A-Za-z0-9])",
     re.I,
@@ -570,8 +592,9 @@ def stt_cleanup_enabled() -> bool:
 
 
 def clean_transcript(text: str) -> str:
-    """Remove conversational fillers and accidental word stutters when enabled."""
-    cleaned = (text or "").strip()
+    """Remove non-speech noise tags, conversational fillers, and accidental word stutters."""
+    cleaned = _NOISE_TAG_RE.sub(" ", text or "")
+    cleaned = _MULTI_SPACE_RE.sub(" ", cleaned).strip()
     if not cleaned or not stt_cleanup_enabled():
         return cleaned
     out = _FILLER_LEAD_RE.sub("", cleaned)
@@ -684,17 +707,44 @@ def _declip_samples(samples: list[float], threshold: float = 0.985, max_run: int
 
 
 def normalize_audio(
-    samples: list[float],
+    samples,
     *,
     target_rms: float = 0.12,
     peak_ceiling: float = 0.85,
     max_gain: float = 12.0,
     min_rms: float = 0.008,
     already_filtered: bool = False,
-) -> list[float]:
+):
     """De-clip hot mic peaks, high-pass filter (unless already filtered), and RMS-normalize speech."""
     if samples is None or len(samples) == 0:
         return samples
+    if _np is not None:
+        arr = _np.asarray(samples, dtype=_np.float32)
+        if int(_np.count_nonzero(_np.abs(arr) >= 0.985)) >= 4:
+            arr = _np.asarray(_declip_samples(arr.tolist()), dtype=_np.float32)
+        if not already_filtered:
+            arr = _np.asarray(highpass_filter(arr.tolist()), dtype=_np.float32)
+        rms = float(_np.sqrt(_np.mean(arr * arr)))
+        abs_arr = _np.abs(arr)
+        peak = float(_np.max(abs_arr))
+        if rms < min_rms or peak <= 0.0:
+            return arr
+        gain = min(max_gain, target_rms / rms)
+        k = min(arr.size - 1, int(0.99 * (arr.size - 1)))
+        p99 = float(_np.partition(abs_arr, k)[k])
+        ref_peak = p99 if p99 > 0.0 else peak
+        if ref_peak * gain > peak_ceiling:
+            gain = peak_ceiling / ref_peak
+        scaled = arr * _np.float32(gain)
+        abs_s = _np.abs(scaled)
+        over = abs_s > peak_ceiling
+        if _np.any(over):
+            knee = max(1e-6, 1.0 - peak_ceiling)
+            scaled[over] = _np.copysign(
+                peak_ceiling + knee * _np.tanh((abs_s[over] - peak_ceiling) / knee),
+                scaled[over],
+            )
+        return scaled
     work = samples
     # Always check for cross-chunk clipped flat-tops even when high-pass was already applied.
     clipped_count = sum(1 for x in work if abs(x) >= 0.985)
@@ -703,32 +753,38 @@ def normalize_audio(
     filtered = work if already_filtered else highpass_filter(work)
     n = len(filtered)
     sum_sq = 0.0
-    peak = 0.0
-    for x in filtered:
+    abs_vals = [0.0] * n
+    for i, x in enumerate(filtered):
         sum_sq += x * x
-        ax = abs(x)
-        if ax > peak:
-            peak = ax
+        abs_vals[i] = abs(x)
     rms = math.sqrt(sum_sq / n)
+    abs_vals.sort()
+    peak = abs_vals[-1]
     # Leave silence and very quiet background noise untouched.
     if rms < min_rms or peak <= 0.0:
         return filtered
     gain = min(max_gain, target_rms / rms)
-    if peak * gain > peak_ceiling:
-        gain = peak_ceiling / peak
+    p99 = abs_vals[min(n - 1, int(0.99 * (n - 1)))]
+    ref_peak = p99 if p99 > 0.0 else peak
+    if ref_peak * gain > peak_ceiling:
+        gain = peak_ceiling / ref_peak
     return [_soft_clip(x * gain, peak_ceiling) for x in filtered]
 
 
 def pad_silence(
-    samples: list[float],
+    samples,
     lead_samples: int = LEADING_PAD_SAMPLES,
     trail_samples: int = TRAILING_PAD_SAMPLES,
-) -> list[float]:
+):
     """Pad leading and trailing silence so start/end syllables are not clipped by TDT decoding."""
     if samples is None or len(samples) == 0:
         return samples
-    lead = [0.0] * max(0, lead_samples)
-    trail = [0.0] * max(0, trail_samples)
+    lead_n = max(0, lead_samples)
+    trail_n = max(0, trail_samples)
+    if _np is not None:
+        return _np.pad(_np.asarray(samples, dtype=_np.float32), (lead_n, trail_n), mode="constant")
+    lead = [0.0] * lead_n
+    trail = [0.0] * trail_n
     return lead + samples + trail
 
 
@@ -935,7 +991,7 @@ def transcribe_samples(
     """Run the selected CPU STT engine (or Auto Hybrid / Hex sidecar) synchronously."""
     if samples is None or len(samples) == 0:
         return "", 0
-    if not isinstance(samples, list):
+    if not isinstance(samples, list) and not (_np is not None and isinstance(samples, _np.ndarray)):
         samples = list(samples)
     if debug_save_audio:
         stats = save_debug_wav(samples, DEBUG_WAV_PATH, SAMPLE_RATE)
@@ -957,7 +1013,8 @@ def transcribe_samples(
     if selected == "hex_local":
         from . import hex_local
         try:
-            raw, stt_ms = hex_local.transcribe_samples(padded, sample_rate=SAMPLE_RATE)
+            hex_samples = padded.tolist() if (_np is not None and isinstance(padded, _np.ndarray)) else padded
+            raw, stt_ms = hex_local.transcribe_samples(hex_samples, sample_rate=SAMPLE_RATE)
             if not raw and dur_s >= 0.35:
                 _log("[stt:hex] empty transcript -> falling back to auto")
                 raw, fb_ms = _transcribe_auto(padded, dur_s)
@@ -981,10 +1038,16 @@ def transcribe_samples(
 class SherpaParakeetSTT:
     """Freefall `STT` protocol implementation for `parakeet:v2` (Silero VAD + Parakeet v2)."""
 
-    def __init__(self, vad_threshold: float = DEFAULT_VAD_THRESHOLD, aliases: dict[str, str] | None = None):
+    def __init__(
+        self,
+        vad_threshold: float = DEFAULT_VAD_THRESHOLD,
+        aliases: dict[str, str] | None = None,
+        run_vad: bool = False,
+    ):
         self.name = "parakeet:v2"
         self.vad_threshold = float(vad_threshold)
         self.aliases = aliases or {}
+        self.run_vad = bool(run_vad)
         self.last_ms = 0.0
         self.last_vad_ms = 0.0
         self._vad = None
@@ -996,10 +1059,15 @@ class SherpaParakeetSTT:
     def _run_sync(self, pcm: bytes, rate: int) -> str:
         pcm16 = resample_16k(pcm, rate)
         samples = pcm16_to_floats(pcm16)
-        if not samples:
+        if len(samples) == 0:
             self.last_vad_ms = 0.0
             self.last_ms = 0.0
             return ""
+        if not self.run_vad:
+            self.last_vad_ms = 0.0
+            text, stt_ms = transcribe_samples(samples, self.aliases)
+            self.last_ms = float(stt_ms)
+            return text
         t_vad = time.perf_counter()
         if self._vad is None:
             self._vad = make_vad(threshold=self.vad_threshold)
@@ -1010,7 +1078,10 @@ class SherpaParakeetSTT:
         for i in range(0, len(samples), WINDOW_SAMPLES):
             chunk = samples[i : i + WINDOW_SAMPLES]
             if len(chunk) < WINDOW_SAMPLES:
-                chunk = chunk + [0.0] * (WINDOW_SAMPLES - len(chunk))
+                if _np is not None and isinstance(chunk, _np.ndarray):
+                    chunk = _np.pad(chunk, (0, WINDOW_SAMPLES - len(chunk)), mode="constant")
+                else:
+                    chunk = chunk + [0.0] * (WINDOW_SAMPLES - len(chunk))
             vad.accept_waveform(chunk)
             while not vad.empty():
                 speech_samples.extend(vad.front.samples)
@@ -1082,11 +1153,11 @@ class SherpaMicPipeline:
         now = time.monotonic()
         with self._ptt_lock:
             if self._ptt_active:
-                # Rapid double-tap (within 450 ms with no new audio captured yet) locks PTT hands-free.
+                # Rapid double-tap (within 450 ms of starting) locks PTT hands-free.
                 if (
                     not self._ptt_locked
                     and (now - self._ptt_last_start_at) <= _PTT_DOUBLE_TAP_S
-                    and len(self._ptt_buf) <= self._ptt_start_len
+                    and (len(self._ptt_buf) - self._ptt_start_len) <= int(_PTT_DOUBLE_TAP_S * SAMPLE_RATE)
                 ):
                     self._ptt_locked = True
                     _log("[voice] PTT locked hands-free (tap again to stop, Escape to cancel)")
@@ -1156,6 +1227,7 @@ class SherpaMicPipeline:
                 [
                     "parecord",
                     "--raw",
+                    "--latency-msec=32",
                     f"--rate={SAMPLE_RATE}",
                     "--channels=1",
                     "--format=s16le",
@@ -1182,6 +1254,15 @@ class SherpaMicPipeline:
         if device:
             attempts[0][1][1:1] = [f"--target={device}"]
             attempts[1][1].append(f"--device={device}")
+            attempts[2][1][1:1] = ["-D", device]
+        else:
+            from . import aec_local
+
+            if aec_local.is_enabled():
+                aec_src = aec_local.detect_aec_source()
+                if aec_src:
+                    attempts[0][1][1:1] = [f"--target={aec_src}"]
+                    _log(f"[voice] using PipeWire AEC source: {aec_src}")
         last_err = ""
         for name, argv in attempts:
             try:
@@ -1263,6 +1344,7 @@ class SherpaMicPipeline:
         pending_turn_seg: list[float] | None = None
         pending_turn_deadline = 0.0
         echo_gate_enabled = os.getenv("FREEDIVE_ECHO_GATE", "1").strip().lower() not in ("0", "false", "no", "off")
+        in_echo_gate = False
         reconnect_delays = (0.5, 1.0, 2.0, 2.0, 2.0)
         reconnect_attempts = 0
 
@@ -1274,6 +1356,20 @@ class SherpaMicPipeline:
                 if self._stop.is_set():
                     break
                 if isinstance(self._proc, subprocess.Popen) and reconnect_attempts < len(reconnect_delays):
+                    old_proc = self._proc
+                    try:
+                        if old_proc.stdout is not None:
+                            old_proc.stdout.close()
+                    except OSError:
+                        pass
+                    try:
+                        old_proc.wait(timeout=1.0)
+                    except Exception:  # noqa: BLE001
+                        try:
+                            old_proc.kill()
+                            old_proc.wait(timeout=1.0)
+                        except Exception:  # noqa: BLE001
+                            pass
                     delay = reconnect_delays[reconnect_attempts]
                     reconnect_attempts += 1
                     _log(
@@ -1305,13 +1401,22 @@ class SherpaMicPipeline:
             raw = bytes(raw_buf)
             raw_buf.clear()
             raw_samples = pcm16_to_floats(raw)
-            if raw_samples and max(abs(x) for x in raw_samples) >= 0.985:
-                raw_samples = _declip_samples(raw_samples)
-            samples = [0.0] * len(raw_samples)
-            if raw_samples:
-                prev_x = raw_samples[0] if hp_prev_x is None else hp_prev_x
+            if len(raw_samples) > 0:
+                if _np is not None and isinstance(raw_samples, _np.ndarray):
+                    raw_peak = float(_np.max(_np.abs(raw_samples)))
+                    raw_list = raw_samples.tolist()
+                else:
+                    raw_peak = max(abs(x) for x in raw_samples)
+                    raw_list = raw_samples
+                if raw_peak >= 0.985:
+                    raw_list = _declip_samples(raw_list)
+            else:
+                raw_list = []
+            samples = [0.0] * len(raw_list)
+            if raw_list:
+                prev_x = raw_list[0] if hp_prev_x is None else hp_prev_x
                 prev_y = hp_prev_y
-                for i, x in enumerate(raw_samples):
+                for i, x in enumerate(raw_list):
                     y = hp_alpha * (prev_y + x - prev_x)
                     samples[i] = y
                     prev_x = x
@@ -1373,9 +1478,13 @@ class SherpaMicPipeline:
                 vad_acc_ms = 0.0
 
             # TTS echo-suppression gate: ignore speaker echo while Kokoro is talking
-            # unless the user barges in loudly above _ECHO_GATE_RMS.
-            if echo_gate_enabled and tts_local.recently_spoke(0.25) and rms < _ECHO_GATE_RMS:
+            # unless the user barges in loudly above _ECHO_GATE_RMS or is already mid-speech.
+            if echo_gate_enabled and not in_speech and tts_local.recently_spoke(0.25) and rms < _ECHO_GATE_RMS:
+                if not in_echo_gate:
+                    vad.reset()
+                    in_echo_gate = True
                 continue
+            in_echo_gate = False
 
             # Hands-free Silero VAD mode: feed exact 512-sample windows and pass
             # vad.front.samples directly to STT (sherpa-onnx's VoiceActivityDetector
@@ -1395,7 +1504,7 @@ class SherpaMicPipeline:
                     seg = pending_turn_seg + seg
                     pending_turn_seg = None
                     self._enqueue_segment(seg, round(vad_acc_ms))
-                elif turn_local.is_enabled() and turn_local.model_present() and len(seg) < int(6.0 * SAMPLE_RATE):
+                elif turn_local.is_usable() and len(seg) < int(6.0 * SAMPLE_RATE):
                     done, _prob = turn_local.predict_turn_complete(seg)
                     if done:
                         self._enqueue_segment(seg, round(vad_acc_ms))
@@ -1408,22 +1517,23 @@ class SherpaMicPipeline:
                 vad_acc_ms = 0.0
 
     def _prewarm_secondary_async(self) -> None:
-        global _SECONDARY_WARMUP_STARTED
         if active_engine() != "auto" or _system_ram_gib() < 8.0:
             return
         primary, secondary = resolve_auto_engines()
-        if not secondary or secondary == primary:
+        if not secondary or secondary == primary or primary in _HIGH_ACCURACY_ENGINES:
             return
         with _RECOGNIZER_LOCK:
-            if secondary in _RECOGNIZERS or _SECONDARY_WARMUP_STARTED:
+            if secondary in _RECOGNIZERS or secondary in _SECONDARY_WARMUP_STARTED:
                 return
-            _SECONDARY_WARMUP_STARTED = True
+            _SECONDARY_WARMUP_STARTED.add(secondary)
 
         def _warm() -> None:
             try:
                 get_recognizer(secondary)
                 _log(f"[stt:auto] pre-warmed secondary engine {secondary}")
             except Exception as exc:  # noqa: BLE001
+                with _RECOGNIZER_LOCK:
+                    _SECONDARY_WARMUP_STARTED.discard(secondary)
                 _log(f"[stt:auto] secondary pre-warm skipped ({secondary}): {exc}")
 
         threading.Thread(target=_warm, name="freedive-stt-prewarm2", daemon=True).start()

@@ -22,6 +22,7 @@ means the service detects it.
 from __future__ import annotations
 
 import array
+import asyncio
 import base64
 import io
 import ipaddress
@@ -173,11 +174,12 @@ class OpenAITranscription:
         t0 = time.perf_counter()
         data = self.form()
         self.last_request = data
+        wav = await asyncio.to_thread(pcm_to_wav, pcm, rate)
         resp = await client(self.base_url).post(
             f"{self.base_url}/audio/transcriptions",
             headers={"authorization": f"Bearer {self._key}"} if self._key else {},
             data=data,
-            files={"file": ("audio.wav", pcm_to_wav(pcm, rate), "audio/wav")},
+            files={"file": ("audio.wav", wav, "audio/wav")},
             timeout=httpx.Timeout(30.0),
         )
         self.last_ms = (time.perf_counter() - t0) * 1000
@@ -214,7 +216,8 @@ class GeminiTranscription:
     async def transcribe(self, pcm: bytes, rate: int) -> str:
         if self.key_missing:
             raise MissingSTTKey(self.name)
-        audio_b64 = base64.b64encode(pcm_to_wav(pcm, rate)).decode("ascii")
+        wav = await asyncio.to_thread(pcm_to_wav, pcm, rate)
+        audio_b64 = base64.b64encode(wav).decode("ascii")
         payload = {
             "contents": [
                 {
@@ -283,15 +286,25 @@ class LocalWhisper(OpenAITranscription):
     def __init__(self, model: str, base_url: str, language: str = "", timeout_s: float = 60.0):
         super().__init__(model or LOCAL_DEFAULT_MODEL, None, loopback_url(base_url), LOCAL_VENDOR, language)
         self.timeout_s = timeout_s
+        self._http_client: httpx.AsyncClient | None = None
 
     @property
     def key_missing(self) -> bool:
         return False  # a Whisper server on this Mac takes no key
 
     def _client(self) -> httpx.AsyncClient:
-        return httpx.AsyncClient(
-            trust_env=False, follow_redirects=False, timeout=httpx.Timeout(self.timeout_s, connect=2.0)
-        )
+        if self._http_client is None or self._http_client.is_closed:
+            self._http_client = httpx.AsyncClient(
+                trust_env=False,
+                follow_redirects=False,
+                timeout=httpx.Timeout(self.timeout_s, connect=2.0),
+            )
+        return self._http_client
+
+    async def aclose(self) -> None:
+        if self._http_client is not None and not self._http_client.is_closed:
+            await self._http_client.aclose()
+        self._http_client = None
 
     async def transcribe(self, pcm: bytes, rate: int) -> str:
         from .sources import resample
@@ -299,11 +312,10 @@ class LocalWhisper(OpenAITranscription):
         t0 = time.perf_counter()
         data = self.form()
         self.last_request = data
-        wav = pcm_to_wav(resample(pcm, rate, LOCAL_RATE), LOCAL_RATE)
+        wav = await asyncio.to_thread(lambda: pcm_to_wav(resample(pcm, rate, LOCAL_RATE), LOCAL_RATE))
         url = f"{self.base_url}/audio/transcriptions"
         try:
-            async with self._client() as c:
-                resp = await c.post(url, data=data, files={"file": ("audio.wav", wav, "audio/wav")})
+            resp = await self._client().post(url, data=data, files={"file": ("audio.wav", wav, "audio/wav")})
         except httpx.TransportError as exc:
             # The message is the whole hint the app's 40-character overlay
             # shows; brain.log gets the detail. Only the loopback host and
@@ -398,10 +410,11 @@ class DeepSeekTranscription:
         if (seconds := pcm_seconds(pcm, rate)) > self.MAX_SECONDS:
             raise AudioTooLong("DeepSeek", seconds, self.MAX_SECONDS)
         t0 = time.perf_counter()
+        wav = await asyncio.to_thread(pcm_to_wav, pcm, rate)
         resp = await client(self.base_url).post(
             f"{self.base_url}/v1/tools/asr",
             headers={"authorization": f"Bearer {self._key}"},
-            files={"file": ("audio.wav", pcm_to_wav(pcm, rate), "audio/wav")},
+            files={"file": ("audio.wav", wav, "audio/wav")},
             timeout=httpx.Timeout(30.0),
         )
         self.last_ms = (time.perf_counter() - t0) * 1000

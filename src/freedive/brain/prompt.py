@@ -17,7 +17,12 @@ _NOTE_MARKERS = re.compile(
 )
 
 
-_COMPACT_MODEL_RE = re.compile(r"(?:^embedded_local:|smolvlm|moondream|[-_:](?:0\.5b|500m|1b|1\.5b|2b|3b)\b)", re.I)
+_COMPACT_MODEL_RE = re.compile(
+    r"(?:^embedded_local:|smolvlm|moondream|minicpm-v|"
+    r"[-_:](?:0\.5b|500m|1b|1\.5b|2b|3b|4b)\b|"
+    r"^(?:ollama|lmstudio|vllm):.*[-_:](?:7b|8b)\b)",
+    re.I,
+)
 
 
 def is_compact_model(provider_name: str | None) -> bool:
@@ -29,7 +34,7 @@ def compact_system_prompt(platform: str | None = None, *, draw: bool = True) -> 
     """Concise system prompt for small local vision models (e.g. SmolVLM-500M, Gemma 3 4B, Qwen2.5-VL-3B)."""
     plat = resolve_platform(platform)
     os_name = PLATFORM_NAMES[plat]
-    mod = "cmd" if plat == "darwin" else "ctrl"
+    mod = "cmd" if plat == "macos" else "ctrl"
     draw_block = (
         'box X Y W H "label" | circle X Y R "label" | ellipse X Y W H "label" | pen X Y DX 0 | arrow X1 Y1 X2 Y2\n'
         "To circle, underline, highlight, or point at something on screen, emit ONLY 1 draw command for the requested item, then done.\n"
@@ -353,9 +358,11 @@ def build_context(
     elements_truncated: bool = False,
     guide: bool = False,
     app_notes: tuple[str, list[str]] | None = None,
+    image_size: tuple[int, int] | None = None,
 ) -> str:
     d = frame.display
     grid = space == "norm1000"
+    img_w, img_h = image_size if (image_size and not grid) else (frame.width, frame.height)
     lines = [f"{'User asks' if guide else 'Task'}: {task}"]
     if transcript:
         lines.append("User said (latest last): " + " | ".join(transcript[-5:]))
@@ -373,7 +380,7 @@ def build_context(
                 "and sends, deletes, payments and credentials still need the user's confirmation):"
             )
             lines.extend(f"- {line}" for line in app_lines)
-    screen = f"Screenshot: {frame.width}x{frame.height} px"
+    screen = f"Screenshot: {img_w}x{img_h} px"
     if d is not None:
         unit = "px" if local_platform() == "windows" else "pt"  # the brain's own capture on Windows
         screen += f" of display {d.display_id} ({d.width_pt:.0f}x{d.height_pt:.0f} {unit})"
@@ -385,6 +392,9 @@ def build_context(
         cx, cy = cursor_px
         if grid:
             cx, cy = round(cx * 1000 / max(1, frame.width)), round(cy * 1000 / max(1, frame.height))
+        elif (img_w, img_h) != (frame.width, frame.height):
+            cx = round(cx * img_w / max(1, frame.width))
+            cy = round(cy * img_h / max(1, frame.height))
         lines.append(f"Cursor at: {cx} {cy}")
     if elements:
         where = "0-1000 grid" if grid else "px"

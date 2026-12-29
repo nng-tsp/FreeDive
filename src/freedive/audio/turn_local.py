@@ -10,6 +10,7 @@ with zero errors and 0% idle CPU.
 from __future__ import annotations
 
 import os
+import sys
 import threading
 import time
 from pathlib import Path
@@ -29,6 +30,9 @@ DEFAULT_THRESHOLD = 0.50
 _LOCK = threading.Lock()
 _SESSION: Any = None
 _LOAD_ERROR: str | None = None
+_INPUT_RANK: int | None = None
+_INPUT_NAME: str = ""
+_UNSUPPORTED_LOGGED = False
 
 
 def is_enabled() -> bool:
@@ -65,7 +69,7 @@ def _ort_available() -> bool:
 
 
 def _load_session() -> Any:
-    global _SESSION, _LOAD_ERROR
+    global _SESSION, _LOAD_ERROR, _INPUT_RANK, _INPUT_NAME, _UNSUPPORTED_LOGGED
     with _LOCK:
         if _SESSION is not None:
             return _SESSION
@@ -78,16 +82,37 @@ def _load_session() -> Any:
             opts.intra_op_num_threads = 2
             opts.inter_op_num_threads = 1
             opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-            _SESSION = ort.InferenceSession(
+            sess = ort.InferenceSession(
                 str(model_path()),
                 sess_options=opts,
                 providers=["CPUExecutionProvider"],
             )
+            inp = sess.get_inputs()[0]
+            _INPUT_NAME = inp.name
+            _INPUT_RANK = len(inp.shape)
+            if _INPUT_RANK == 3 and not _UNSUPPORTED_LOGGED:
+                _UNSUPPORTED_LOGGED = True
+                print(
+                    f"[turn] {SMART_TURN_MODEL_NAME} expects 3D mel features (shape={inp.shape}); "
+                    "short-circuiting Smart Turn and using Silero VAD end-of-speech",
+                    file=sys.stderr,
+                    flush=True,
+                )
+            _SESSION = sess
             _LOAD_ERROR = None
             return _SESSION
         except Exception as exc:  # noqa: BLE001
             _LOAD_ERROR = f"{type(exc).__name__}: {exc}"
             return None
+
+
+def is_usable() -> bool:
+    """Return True only when Smart Turn is enabled, installed, and not an unsupported 3D mel model."""
+    if not is_enabled() or not model_present():
+        return False
+    if _INPUT_RANK == 3:
+        return False
+    return True
 
 
 def status() -> dict[str, Any]:
@@ -169,8 +194,10 @@ def predict_turn_complete(
     """
     if not samples or not is_enabled():
         return True, 1.0
+    if _INPUT_RANK == 3:
+        return True, 1.0
     sess = _SESSION or _load_session()
-    if sess is None:
+    if sess is None or _INPUT_RANK == 3:
         return True, 1.0
     try:
         import numpy as np
@@ -181,16 +208,9 @@ def predict_turn_complete(
             padded = np.zeros(max_len, dtype=np.float32)
             padded[-arr.size :] = arr
             arr = padded
-        inp = sess.get_inputs()[0]
-        feed: Any
-        if len(inp.shape) == 2:
-            feed = arr.reshape(1, -1)
-        elif len(inp.shape) == 3:
-            # Mel/feature-shaped models fall back gracefully unless a feature extractor is present.
-            return True, 1.0
-        else:
-            feed = arr
-        outputs = sess.run(None, {inp.name: feed})
+        feed: Any = arr.reshape(1, -1) if _INPUT_RANK == 2 else arr
+        inp_name = _INPUT_NAME or sess.get_inputs()[0].name
+        outputs = sess.run(None, {inp_name: feed})
         prob = float(np.asarray(outputs[0]).reshape(-1)[0])
         prob = max(0.0, min(1.0, prob))
         return prob >= threshold, prob

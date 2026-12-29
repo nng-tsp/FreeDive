@@ -1047,13 +1047,17 @@ class LocalServerManager:
         port: int = 8088,
         cache_dir: Path | None = None,
         binary: str | None = None,
-        ctx_size: int = 2048,
+        ctx_size: int | None = None,
         ready_timeout_s: float = 120.0,
     ) -> dict[str, Any]:
         """Spawn ``llama-server`` strictly bound to ``127.0.0.1`` and wait until ready."""
         spec = get_model_spec(model_id)
         if spec is None:
             raise ValueError(f"Unknown local model: {model_id!r}")
+
+        if ctx_size is None:
+            ram_total_gb, _ = _read_meminfo()
+            ctx_size = 4096 if ram_total_gb >= 6.0 else 2048
 
         root = cache_dir if cache_dir is not None else LLM_CACHE_DIR
         model_path = root / spec.model_file

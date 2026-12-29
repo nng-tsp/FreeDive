@@ -8,8 +8,8 @@ use std::collections::VecDeque;
 
 /// 24 kHz mono signed 16-bit LE (matches `src/freedive/server/session.py`).
 pub const SAMPLE_RATE: u32 = 24_000;
-/// Bytes per 100 ms chunk: 2400 samples * 2 bytes.
-pub const CHUNK_BYTES: usize = 4_800;
+/// Bytes per 40 ms chunk: 960 samples * 2 bytes.
+pub const CHUNK_BYTES: usize = 1_920;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct VadConfig {
@@ -33,7 +33,7 @@ impl Default for VadConfig {
             start_rms: 500.0,
             end_rms: 320.0,
             start_frames: 2,
-            end_silence_frames: 8, // ~0.8 s pause ends an utterance cleanly
+            end_silence_frames: 13, // ~520 ms pause ends an utterance cleanly
             preroll_frames: 5,     // ~300 ms lead-in before trigger frames (no clipped consonants)
             max_frames: 300,       // 30 s cap
         }
@@ -372,9 +372,29 @@ impl MicStream {
         let attempts: [(&'static str, &[&str]); 2] = [
             (
                 "pw-record",
-                &["--raw", "--rate", "24000", "--channels", "1", "--format", "s16", "-"],
+                &[
+                    "--raw",
+                    "--rate",
+                    "24000",
+                    "--channels",
+                    "1",
+                    "--format",
+                    "s16",
+                    "--latency",
+                    "32ms",
+                    "-",
+                ],
             ),
-            ("parecord", &["--raw", "--rate=24000", "--channels=1", "--format=s16le"]),
+            (
+                "parecord",
+                &[
+                    "--raw",
+                    "--rate=24000",
+                    "--channels=1",
+                    "--format=s16le",
+                    "--latency-msec=32",
+                ],
+            ),
         ];
         let mut spawned = None;
         let mut last_err = String::new();
@@ -386,9 +406,24 @@ impl MicStream {
                 .stderr(Stdio::null())
                 .spawn()
             {
-                Ok(child) => {
-                    spawned = Some((bin, child));
-                    break;
+                Ok(mut child) => {
+                    std::thread::sleep(std::time::Duration::from_millis(40));
+                    match child.try_wait() {
+                        Ok(Some(status)) => {
+                            last_err = format!("{bin}: exited immediately ({status})");
+                            continue;
+                        }
+                        Ok(None) => {
+                            spawned = Some((bin, child));
+                            break;
+                        }
+                        Err(err) => {
+                            let _ = child.kill();
+                            let _ = child.wait();
+                            last_err = format!("{bin}: try_wait failed: {err}");
+                            continue;
+                        }
+                    }
                 }
                 Err(err) => last_err = format!("{bin}: {err}"),
             }

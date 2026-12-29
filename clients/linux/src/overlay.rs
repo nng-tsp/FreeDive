@@ -2731,7 +2731,7 @@ mod linux {
             )?;
             self.send(
                 &MsgBuilder::new(layer_id, ZWLR_LAYER_SURFACE_SET_EXCLUSIVE_ZONE)
-                    .i32(0)
+                    .i32(-1)
                     .encode(),
             )?;
             self.send(

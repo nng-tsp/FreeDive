@@ -34,6 +34,7 @@ _PREINDEX_THREAD_STARTED = False
 _PREINDEX_MIN_INTERVAL_S = 1.5
 _PREINDEX_DEBOUNCE_S = 0.35
 _PREINDEX_THUMB_SIZE = (32, 18)
+OCR_MAX_DIM = 1440
 
 # Phrases already handled by instant.py at the current pointer position.
 _POINTER_ONLY_TARGETS = frozenset(
@@ -43,7 +44,8 @@ _POINTER_ONLY_TARGETS = frozenset(
 _OCR_CMD_RE = re.compile(
     r"^(?:please\s+)?"
     r"(?P<verb>"
-    r"double[\s-]+click|right[\s-]+click|click(?:\s+on)?|tap(?:\s+on)?|"
+    r"double[\s-]+click|right[\s-]+click|middle[\s-]+click|click(?:\s+on)?|tap(?:\s+on)?|"
+    r"press(?:\s+on)?|select|focus(?:\s+on)?|"
     r"hover(?:\s+over)?|move(?:\s+(?:the\s+)?cursor)?\s+to|"
     r"(?:draw\s+(?:a\s+)?|put\s+(?:a\s+)?)?box(?:\s+around)?|highlight|outline|frame|"
     r"(?:draw\s+(?:a\s+)?|put\s+(?:a\s+)?)?circle(?:\s+around)?|encircle|"
@@ -54,7 +56,7 @@ _OCR_CMD_RE = re.compile(
 )
 
 _TRAILING_VISUAL_NOUN_RE = re.compile(
-    r"\s+(?:logo|icon|button|tab|link|emblem|badge|bar|box|field|input|text|heading|title|word|label|menu|option|section|item)$",
+    r"(?:\s+(?:logo|icon|image|picture|graphic|symbol|button|tab|link|emblem|badge|bar|box|field|input|text|heading|title|word|label|menu|option|section|item))+$",
     re.IGNORECASE,
 )
 
@@ -84,12 +86,41 @@ def _frame_thumb(image_bytes: bytes) -> bytes | None:
         return None
 
 
+def _thumb_diff_stats(a: bytes | None, b: bytes | None) -> tuple[float, float]:
+    """Return ``(mean_diff, max_4x4_block_diff)`` (0..255) between two thumbnails."""
+    if not a or not b or len(a) != len(b):
+        return (255.0, 255.0)
+    w, h = _PREINDEX_THUMB_SIZE
+    expected = w * h
+    if len(a) != expected:
+        mean = sum(abs(x - y) for x, y in zip(a, b)) / float(len(a))
+        return (mean, mean)
+    diffs = [abs(x - y) for x, y in zip(a, b)]
+    mean_diff = sum(diffs) / float(expected)
+    x_edges = [int(round(i * w / 4.0)) for i in range(5)]
+    y_edges = [int(round(j * h / 4.0)) for j in range(5)]
+    max_block = 0.0
+    for gy in range(4):
+        y0, y1 = y_edges[gy], y_edges[gy + 1]
+        for gx in range(4):
+            x0, x1 = x_edges[gx], x_edges[gx + 1]
+            blk_sum = 0
+            blk_cnt = 0
+            for row in range(y0, y1):
+                base = row * w
+                for col in range(x0, x1):
+                    blk_sum += diffs[base + col]
+                    blk_cnt += 1
+            if blk_cnt > 0:
+                blk_mean = blk_sum / float(blk_cnt)
+                if blk_mean > max_block:
+                    max_block = blk_mean
+    return (mean_diff, max_block)
+
+
 def _thumb_diff(a: bytes | None, b: bytes | None) -> float:
     """Mean absolute pixel difference (0..255) between two thumbnails."""
-    if not a or not b or len(a) != len(b):
-        return 255.0
-    total = sum(abs(x - y) for x, y in zip(a, b))
-    return total / float(len(a))
+    return _thumb_diff_stats(a, b)[0]
 
 
 def _run_ocr_and_cache(image_bytes: bytes, engine: Any, *, thumb: bytes | None = None) -> tuple[int, int, float, list[Any]] | None:
@@ -104,9 +135,9 @@ def _run_ocr_and_cache(image_bytes: bytes, engine: Any, *, thumb: bytes | None =
             if thumb is None:
                 thumb = rgb.convert("L").resize(_PREINDEX_THUMB_SIZE, Image.Resampling.BILINEAR).tobytes()
             scale = 1.0
-            if img_w > 1024:
-                scale = 1024.0 / float(img_w)
-                rgb = rgb.resize((1024, max(1, int(round(img_h * scale)))), Image.Resampling.BILINEAR)
+            if img_w > OCR_MAX_DIM:
+                scale = float(OCR_MAX_DIM) / float(img_w)
+                rgb = rgb.resize((OCR_MAX_DIM, max(1, int(round(img_h * scale)))), Image.Resampling.BILINEAR)
             arr = np.asarray(rgb)
         try:
             results, _ = engine(arr, use_cls=False)
@@ -158,8 +189,10 @@ def _preindex_worker() -> None:
                 continue
             latest_thumb = _LATEST_INDEX[4] if _LATEST_INDEX is not None else None
         thumb = _frame_thumb(payload)
-        if latest_thumb is not None and _thumb_diff(thumb, latest_thumb) < 3.0:
-            continue
+        if latest_thumb is not None:
+            mean_d, max_blk_d = _thumb_diff_stats(thumb, latest_thumb)
+            if mean_d < 1.8 and max_blk_d < 9.0:
+                continue
         _run_ocr_and_cache(payload, engine, thumb=thumb)
         last_run = time.monotonic()
 
@@ -264,7 +297,9 @@ def parse_ocr_intent(text: str) -> tuple[str, str] | None:
         return ("double_click", target)
     if verb == "right click":
         return ("right_click", target)
-    if verb in ("click", "click on", "tap", "tap on"):
+    if verb == "middle click":
+        return ("middle_click", target)
+    if verb in ("click", "click on", "tap", "tap on", "press", "press on", "select", "focus", "focus on"):
         return ("click", target)
     if verb.startswith(("hover", "move")):
         return ("move", target)
@@ -335,13 +370,15 @@ def find_text_bbox(
     if cached is not None:
         img_w, img_h, scale, results = cached
     else:
-        # Fast path (~2-5 ms): reuse a fresh background pre-indexed screen if only
-        # minor pixels changed (clock tick, cursor glide, or HUD bar).
+        # Fast path (~2-5 ms): reuse a fresh background pre-indexed screen only when
+        # both whole-screen mean diff AND every 4x4 grid block diff stay tiny (so a
+        # newly opened dropdown/context menu always triggers fresh OCR).
         reused = None
         thumb = None
         if latest is not None and (time.monotonic() - latest[0]) <= 6.0:
             thumb = _frame_thumb(image_bytes)
-            if _thumb_diff(thumb, latest[4]) < 6.5:
+            mean_d, max_blk_d = _thumb_diff_stats(thumb, latest[4])
+            if mean_d < 1.8 and max_blk_d < 9.0:
                 reused = (latest[1], latest[2], latest[3], latest[5])
         if reused is not None:
             img_w, img_h, scale, results = reused
@@ -356,6 +393,7 @@ def find_text_bbox(
     inv_scale = 1.0 / scale
     query_norm = re.sub(r"\s+", " ", query.strip().lower())
     best: tuple[float, int, int, int, int, str, float] | None = None
+    entries: list[tuple[int, int, int, int, str, float]] = []
     for item in results:
         if not item or len(item) < 3:
             continue
@@ -372,7 +410,11 @@ def find_text_bbox(
             # Ignore FreeDive's own top-center HUD transcript echo (quoted command text at y < 64).
             if y0 < 64 and raw_text.lstrip().startswith(('"', "“", "'")):
                 continue
-            cand_norm = re.sub(r"\s+", " ", raw_text.strip().lower())
+            text_clean = raw_text.strip()
+            if not text_clean:
+                continue
+            entries.append((x0, y0, x1, y1, text_clean, conf_raw))
+            cand_norm = re.sub(r"\s+", " ", text_clean.lower())
             rank = _score_match(query_norm, cand_norm, conf_raw)
             if rank <= 0.0:
                 continue
@@ -383,7 +425,53 @@ def find_text_bbox(
         except (TypeError, ValueError, IndexError):
             continue
         if best is None or rank > best[0]:
-            best = (rank, x0, y0, w, h, raw_text.strip(), conf_raw)
+            best = (rank, x0, y0, w, h, text_clean, conf_raw)
+
+    # Adjacent same-row word-box merging so multi-word buttons like "Sign In",
+    # "Save Changes", or "New Tab" match accurately when RapidOCR splits words.
+    if len(entries) >= 2:
+        row_sorted = sorted(entries, key=lambda e: (e[1], e[0]))
+        max_chain = max(2, min(5, len(query_norm.split()) + 1))
+        for i, (ax0, ay0, ax1, ay1, atext, aconf) in enumerate(row_sorted):
+            mx0, my0, mx1, my1 = ax0, ay0, ax1, ay1
+            mtext = atext
+            mconf = aconf
+            last_x1 = ax1
+            last_cy = (ay0 + ay1) * 0.5
+            last_h = max(1, ay1 - ay0)
+            chain_len = 1
+            for j in range(i + 1, len(row_sorted)):
+                if chain_len >= max_chain:
+                    break
+                bx0, by0, bx1, by1, btext, bconf = row_sorted[j]
+                bh = max(1, by1 - by0)
+                bcy = (by0 + by1) * 0.5
+                max_h = max(last_h, bh)
+                min_h = min(last_h, bh)
+                if abs(bcy - last_cy) > max_h * 0.55 or (max_h / float(min_h)) > 1.8:
+                    continue
+                gap = bx0 - last_x1
+                if gap < -min_h * 0.3 or gap > max(28, int(max_h * 2.2)):
+                    continue
+                mx0 = min(mx0, bx0)
+                my0 = min(my0, by0)
+                mx1 = max(mx1, bx1)
+                my1 = max(my1, by1)
+                mtext = f"{mtext} {btext}"
+                mconf = min(mconf, bconf)
+                last_x1 = bx1
+                last_cy = (last_cy + bcy) * 0.5
+                last_h = max(last_h, bh)
+                chain_len += 1
+                cand_norm = re.sub(r"\s+", " ", mtext.lower())
+                rank = _score_match(query_norm, cand_norm, mconf)
+                if rank <= 0.0:
+                    continue
+                mw = max(1, mx1 - mx0)
+                mh = max(1, my1 - my0)
+                rank += min(0.35, mh / 120.0)
+                if best is None or rank > best[0]:
+                    best = (rank, mx0, my0, mw, mh, mtext, mconf)
 
     if best is None:
         return None
@@ -416,6 +504,8 @@ def plan_ocr_lines(
         return [f"double {cx} {cy}"]
     if action == "right_click":
         return [f"click {cx} {cy} right"]
+    if action == "middle_click":
+        return [f"click {cx} {cy} middle"]
     if action == "click":
         return [f"click {cx} {cy}"]
     if action == "box":
@@ -453,8 +543,5 @@ def plan_ocr_lines(
     if action == "arrow":
         ax1 = max(12, cx - 75)
         ay1 = max(12, cy - 55)
-        lines = [f"arrow {ax1} {ay1} {cx} {cy} {quoted_label} color=#68C7F0"]
-        if mode == "drive":
-            lines.insert(0, f"move {cx} {cy}")
-        return lines
+        return [f"arrow {ax1} {ay1} {cx} {cy} {quoted_label} color=#68C7F0"]
     return []

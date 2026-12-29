@@ -588,6 +588,7 @@ impl Capture for X11Capture {
 /// the focused window. Refuses while the user holds a modifier.
 pub struct XTestInput {
     x: X11,
+    borrowed_keycodes: std::collections::HashMap<u32, u8>,
 }
 
 impl XTestInput {
@@ -596,7 +597,10 @@ impl XTestInput {
             .extension_information(x11rb::protocol::xtest::X11_EXTENSION_NAME)
             .map_err(e)?
             .ok_or("the X server lacks XTest")?;
-        Ok(XTestInput { x })
+        Ok(XTestInput {
+            x,
+            borrowed_keycodes: std::collections::HashMap::new(),
+        })
     }
 
     fn user_holds_modifier(&self) -> Result<bool, String> {
@@ -619,12 +623,27 @@ impl XTestInput {
         Ok(())
     }
 
-    fn key(&self, keysym: u32, press: bool) -> Result<(), String> {
+    fn key(&mut self, keysym: u32, press: bool) -> Result<(), String> {
         let kind = if press {
             xproto::KEY_PRESS_EVENT
         } else {
             xproto::KEY_RELEASE_EVENT
         };
+        if !press
+            && let Some(spare) = self.borrowed_keycodes.remove(&keysym)
+        {
+            let (_, per, _) = self.x.keyboard_map()?;
+            let per_n = per.max(1) as usize;
+            self.fake(kind, spare, 0, 0)?;
+            self.x.conn.sync().map_err(e)?;
+            self.x
+                .conn
+                .change_keyboard_mapping(1, spare, per, &vec![0u32; per_n])
+                .map_err(e)?
+                .check()
+                .map_err(e)?;
+            return Ok(());
+        }
         if let Some((code, shift)) = self.x.keycodes_for(keysym)?.into_iter().min_by_key(|(_, s)| *s) {
             let shift_code = if shift {
                 self.x.keycodes_for(0xffe1)?.first().map(|(c, _)| *c)
@@ -648,7 +667,10 @@ impl XTestInput {
             .chunks(per_n)
             .enumerate()
             .rev()
-            .find(|(_, c)| c.iter().all(|s| *s == 0))
+            .find(|(i, c)| {
+                let code = min + *i as u8;
+                c.iter().all(|s| *s == 0) && !self.borrowed_keycodes.values().any(|&b| b == code)
+            })
             .map(|(i, _)| min + i as u8)
             .ok_or("bad_command: no free keycode for this character")?;
         let set = |sym: u32| -> Result<(), String> {
@@ -662,6 +684,7 @@ impl XTestInput {
         if press {
             set(keysym)?;
             self.x.conn.sync().map_err(e)?;
+            self.borrowed_keycodes.insert(keysym, spare);
             self.fake(kind, spare, 0, 0)?;
         } else {
             self.fake(kind, spare, 0, 0)?;

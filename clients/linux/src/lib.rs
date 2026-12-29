@@ -195,6 +195,14 @@ pub fn require_monitor(mode: Mode, monitor: Option<ChannelMonitor>) -> Result<Ch
     match monitor {
         Some(m) => Ok(m),
         None if mode.posts_nothing() => Ok(ChannelMonitor::idle()),
+        None if std::env::var("FREEDIVE_GUI").as_deref() == Ok("1") => {
+            eprintln!(
+                "[monitor] GlobalShortcuts/system stop monitor unavailable for {} mode; \
+                 continuing in GUI mode with dashboard stop channel",
+                mode.as_str()
+            );
+            Ok(ChannelMonitor::idle())
+        }
         None => Err(format!(
             "{} mode needs a way to stop the agent (Esc twice on X11, a bound stop shortcut on Wayland), and none is available",
             mode.as_str()
@@ -1190,6 +1198,12 @@ mod linux {
                     Err(err) => {
                         if !mode.posts_nothing() && std::io::stdin().is_terminal() {
                             (Some(monitor), Some(err), Some(tx))
+                        } else if !mode.posts_nothing() && std::env::var("FREEDIVE_GUI").as_deref() == Ok("1") {
+                            eprintln!(
+                                "[monitor] GlobalShortcuts portal unavailable ({err}); \
+                                 continuing in GUI Drive mode using dashboard stop channel"
+                            );
+                            (Some(monitor), Some(err), None)
                         } else {
                             (None, Some(err), None)
                         }
