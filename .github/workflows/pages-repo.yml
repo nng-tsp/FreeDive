@@ -22,13 +22,13 @@ jobs:
       - name: Install repo metadata tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y dpkg-dev apt-utils createrepo-c
+          sudo apt-get install -y dpkg-dev apt-utils createrepo-c zstd
 
-      - name: Download latest .deb and .rpm from GitHub Releases
+      - name: Download latest .deb, .rpm, and Arch .pkg.tar.zst from GitHub Releases
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          mkdir -p site/apt site/rpm
+          mkdir -p site/apt site/rpm site/arch/x86_64
           TAG=$(gh release list --repo "${{ github.repository }}" --exclude-drafts --exclude-pre-releases --limit 20 --json tagName \
             --jq '[.[] | select(.tagName | test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))][0].tagName')
           echo "Latest stable release: $TAG"
@@ -38,7 +38,8 @@ jobs:
           fi
           gh release download "$TAG" --repo "${{ github.repository }}" --pattern "*.deb" --dir site/apt
           gh release download "$TAG" --repo "${{ github.repository }}" --pattern "*.rpm" --dir site/rpm
-          ls -lh site/apt site/rpm
+          gh release download "$TAG" --repo "${{ github.repository }}" --pattern "*.pkg.tar.zst" --dir site/arch/x86_64
+          ls -lh site/apt site/rpm site/arch/x86_64
 
       - name: Generate APT repository metadata
         run: |
@@ -57,6 +58,71 @@ jobs:
         run: |
           createrepo_c --database site/rpm
 
+      - name: Generate Arch pacman repository metadata
+        run: |
+          python3 - <<'PY'
+          import hashlib, io, subprocess, tarfile
+          from pathlib import Path
+
+          repo_dir = Path("site/arch/x86_64")
+          pkgs = sorted(repo_dir.glob("*.pkg.tar.zst"))
+          db_path = repo_dir / "freedive.db.tar.gz"
+          files_path = repo_dir / "freedive.files.tar.gz"
+
+          with tarfile.open(db_path, "w:gz") as db_tf, tarfile.open(files_path, "w:gz") as fl_tf:
+              for pkg in pkgs:
+                  raw = pkg.read_bytes()
+                  sha256 = hashlib.sha256(raw).hexdigest()
+                  md5 = hashlib.md5(raw).hexdigest()
+                  csize = len(raw)
+                  pkginfo = subprocess.check_output(
+                      ["tar", "--zstd", "-xOf", str(pkg), ".PKGINFO"], text=True
+                  )
+                  meta = {}
+                  lists = {}
+                  for line in pkginfo.splitlines():
+                      if " = " not in line or line.startswith("#"):
+                          continue
+                      k, v = line.split(" = ", 1)
+                      k, v = k.strip(), v.strip()
+                      lists.setdefault(k, []).append(v)
+                      meta[k] = v
+                  name = meta["pkgname"]
+                  ver = meta["pkgver"]
+                  entry_dir = f"{name}-{ver}"
+                  desc_lines = [
+                      "%FILENAME%", pkg.name, "",
+                      "%NAME%", name, "",
+                      "%BASE%", meta.get("pkgbase", name), "",
+                      "%VERSION%", ver, "",
+                      "%DESC%", meta.get("pkgdesc", "FreeDive"), "",
+                      "%CSIZE%", str(csize), "",
+                      "%ISIZE%", meta.get("size", "0"), "",
+                      "%MD5SUM%", md5, "",
+                      "%SHA256SUM%", sha256, "",
+                      "%URL%", meta.get("url", "https://github.com/nng-tsp/FreeDive"), "",
+                      "%LICENSE%", meta.get("license", "AGPL-3.0-only"), "",
+                      "%ARCH%", meta.get("arch", "x86_64"), "",
+                      "%BUILDDATE%", meta.get("builddate", "0"), "",
+                      "%PACKAGER%", meta.get("packager", "FreeDive"), "",
+                  ]
+                  for field, tag in (("depend", "DEPENDS"), ("optdepend", "OPTDEPENDS"), ("provides", "PROVIDES"), ("conflict", "CONFLICTS")):
+                      if lists.get(field):
+                          desc_lines.append(f"%{tag}%")
+                          desc_lines.extend(lists[field])
+                          desc_lines.append("")
+                  desc_bytes = ("\n".join(desc_lines) + "\n").encode("utf-8")
+                  for tf in (db_tf, fl_tf):
+                      ti = tarfile.TarInfo(f"{entry_dir}/desc")
+                      ti.size = len(desc_bytes)
+                      tf.addfile(ti, io.BytesIO(desc_bytes))
+          (repo_dir / "freedive.db").unlink(missing_ok=True)
+          (repo_dir / "freedive.files").unlink(missing_ok=True)
+          (repo_dir / "freedive.db").symlink_to("freedive.db.tar.gz")
+          (repo_dir / "freedive.files").symlink_to("freedive.files.tar.gz")
+          print("Built Arch pacman repo:", [p.name for p in pkgs])
+          PY
+
       - name: Create repository landing page
         run: |
           cat > site/index.html <<'HTML'
@@ -73,7 +139,7 @@ jobs:
           </head>
           <body>
             <h1>FreeDive Official Linux Repository</h1>
-            <p>Automatic system updates for <code>apt</code>, <code>dnf</code>, KDE Discover, and GNOME Software.</p>
+            <p>Automatic system updates for <code>apt</code>, <code>dnf</code>, <code>pacman</code>, KDE Discover, GNOME Software, and CachyOS Package Manager.</p>
             <h2>Ubuntu / Debian / Linux Mint / Pop!_OS (APT)</h2>
             <pre>echo "deb [trusted=yes] https://nng-tsp.github.io/FreeDive/apt ./" | sudo tee /etc/apt/sources.list.d/freedive.list
           sudo apt update &amp;&amp; sudo apt install freedive</pre>
@@ -86,6 +152,14 @@ jobs:
           gpgcheck=0
           EOF
           sudo dnf install freedive</pre>
+            <h2>Arch Linux / CachyOS / EndeavourOS (pacman)</h2>
+            <pre>sudo tee -a /etc/pacman.conf &lt;&lt;'EOF'
+
+          [freedive]
+          SigLevel = Optional TrustAll
+          Server = https://nng-tsp.github.io/FreeDive/arch/$arch
+          EOF
+          sudo pacman -Sy freedive-bin</pre>
             <p><a href="https://github.com/nng-tsp/FreeDive">Back to FreeDive on GitHub</a></p>
           </body>
           </html>

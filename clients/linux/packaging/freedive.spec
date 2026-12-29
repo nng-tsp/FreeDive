@@ -27,6 +27,7 @@ mkdir -p %{buildroot}/opt/freedive
 mkdir -p %{buildroot}/usr/bin
 mkdir -p %{buildroot}/usr/share/applications
 mkdir -p %{buildroot}/usr/share/icons/hicolor/scalable/apps
+mkdir -p %{buildroot}/usr/share/metainfo
 
 cp -a "%{_appdir}/." %{buildroot}/opt/freedive/
 rm -f %{buildroot}/opt/freedive/.DirIcon
@@ -46,6 +47,8 @@ install -m 0644 "%{_packaging_dir}/freedive.desktop" \
   %{buildroot}/usr/share/applications/freedive.desktop
 install -m 0644 "%{_packaging_dir}/freedive.svg" \
   %{buildroot}/usr/share/icons/hicolor/scalable/apps/freedive.svg
+install -m 0644 "%{_packaging_dir}/io.github.nng_tsp.FreeDive.metainfo.xml" \
+  %{buildroot}/usr/share/metainfo/io.github.nng_tsp.FreeDive.metainfo.xml
 
 %post
 if [ -d /etc/yum.repos.d ] && [ ! -f /etc/yum.repos.d/freedive.repo ]; then
@@ -81,6 +84,7 @@ fi
 /usr/bin/freedive
 /usr/share/applications/freedive.desktop
 /usr/share/icons/hicolor/scalable/apps/freedive.svg
+/usr/share/metainfo/io.github.nng_tsp.FreeDive.metainfo.xml
 
 %changelog
 * Tue Dec 29 2026 FreeDive Contributors <maintainers@freedive.local> - %{_version}-1

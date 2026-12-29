@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.nng_tsp.FreeDive</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>AGPL-3.0-only</project_license>
+  <name>FreeDive</name>
+  <summary>Voice-controlled Linux desktop assistant for Wayland and X11</summary>
+  <developer id="io.github.nng_tsp">
+    <name>Thadakala Sathvik Patel</name>
+  </developer>
+  <description>
+    <p>
+      FreeDive is a voice-controlled desktop assistant built specifically for Linux
+      (Wayland and X11 across Arch/CachyOS, Ubuntu/Debian, Fedora, and openSUSE).
+      It pairs a native Rust interface with offline CPU speech recognition and
+      synthesis, fast local OCR and accessibility grounding, and 34+ cloud and
+      local vision-language providers.
+    </p>
+    <ul>
+      <li>Dual native Rust UIs (Lunar UI default and Classic UI) with 60+ dark themes, custom icon packs, and 116 virtual cursors</li>
+      <li>100% local CPU speech recognition (Parakeet-TDT v2, Moonshine v2, SenseVoice, Whisper) and Kokoro-82M neural voice replies</li>
+      <li>Zero-LLM instant commands, AT-SPI accessibility grounding, and RapidOCR pre-indexing</li>
+      <li>Click-through screen annotations and floating status HUD across Wayland and X11</li>
+      <li>Privacy Shield that automatically pauses cloud screen uploads on password managers and private windows</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">io.github.nng_tsp.FreeDive.desktop</launchable>
+  <url type="homepage">https://github.com/nng-tsp/FreeDive</url>
+  <url type="bugtracker">https://github.com/nng-tsp/FreeDive/issues</url>
+  <url type="vcs-browser">https://github.com/nng-tsp/FreeDive</url>
+  <screenshots>
+    <screenshot type="default">
+      <caption>FreeDive Lunar UI dashboard with voice controls and quick start cards</caption>
+      <image>https://raw.githubusercontent.com/nng-tsp/FreeDive/main/assets/screenshots/lunar-dashboard.png</image>
+    </screenshot>
+  </screenshots>
+  <categories>
+    <category>Utility</category>
+    <category>Accessibility</category>
+  </categories>
+  <keywords>
+    <keyword>voice</keyword>
+    <keyword>assistant</keyword>
+    <keyword>ai</keyword>
+    <keyword>wayland</keyword>
+    <keyword>accessibility</keyword>
+  </keywords>
+  <content_rating type="oars-1.1" />
+  <releases>
+    <release version="5.15.10" date="2026-12-29">
+      <description>
+        <p>Native Linux release with X11/XWayland click-through overlay and HUD fallbacks, KDE Plasma Wayland alignment fixes, faster cloud and local vision-language grounding, and 0.52s local voice endpointing.</p>
+      </description>
+    </release>
+  </releases>
+</component>

@@ -106,6 +106,11 @@ install -m 0644 "$ROOT/clients/linux/packaging/freedive.desktop" \
   "$DATA/usr/share/applications/freedive.desktop"
 install -m 0644 "$ROOT/clients/linux/packaging/freedive.svg" \
   "$DATA/usr/share/icons/hicolor/scalable/apps/freedive.svg"
+if [ -f "$ROOT/clients/linux/packaging/io.github.nng_tsp.FreeDive.metainfo.xml" ]; then
+  mkdir -p "$DATA/usr/share/metainfo"
+  install -m 0644 "$ROOT/clients/linux/packaging/io.github.nng_tsp.FreeDive.metainfo.xml" \
+    "$DATA/usr/share/metainfo/io.github.nng_tsp.FreeDive.metainfo.xml"
+fi
 
 INSTALLED_SIZE=$(du -sk "$DATA" | awk '{print $1}')
 

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=FreeDive
+Comment=Voice-controlled Linux desktop assistant
+Exec=freedive
+Icon=io.github.nng_tsp.FreeDive
+Terminal=false
+Categories=Utility;Accessibility;
+StartupNotify=true
+StartupWMClass=freedive
