@@ -4544,7 +4544,7 @@ impl Dashboard {
                 if self.updater.release_available {
                     if self.updater.can_self_update_appimage {
                         let mb = (self.updater.appimage_size as f64 / (1024.0 * 1024.0)).max(1.0);
-                        let lbl = format!("Update AppImage to v{} ({mb:.0} MB)", self.updater.latest_version);
+                        let lbl = format!("Update FreeDive to v{} ({mb:.0} MB)", self.updater.latest_version);
                         if ui.add_enabled(can_act, primary(&lbl)).clicked() {
                             self.updater.busy = true;
                             self.updater.progress_pct = 0.0;

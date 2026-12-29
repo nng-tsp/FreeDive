@@ -129,6 +129,9 @@ EOF
 cat >"$CTRL/postinst" <<'EOF'
 #!/bin/sh
 set -e
+if [ -d /etc/apt/sources.list.d ] && [ ! -f /etc/apt/sources.list.d/freedive.list ]; then
+  printf 'deb [trusted=yes] https://nng-tsp.github.io/FreeDive/apt ./\n' > /etc/apt/sources.list.d/freedive.list || true
+fi
 if command -v update-desktop-database >/dev/null 2>&1; then
   update-desktop-database -q /usr/share/applications || true
 fi
@@ -142,6 +145,9 @@ chmod 0755 "$CTRL/postinst"
 cat >"$CTRL/postrm" <<'EOF'
 #!/bin/sh
 set -e
+if [ "$1" = "purge" ]; then
+  rm -f /etc/apt/sources.list.d/freedive.list || true
+fi
 if command -v update-desktop-database >/dev/null 2>&1; then
   update-desktop-database -q /usr/share/applications || true
 fi

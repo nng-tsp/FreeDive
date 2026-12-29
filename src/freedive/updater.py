@@ -26,6 +26,7 @@ import py_compile
 import re
 import shutil
 import stat
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -84,8 +85,18 @@ def _check_github_url(url: str) -> None:
         raise UpdaterError(f"Refused non-GitHub update URL: {parts.scheme}://{host or '?'}")
 
 
+def _pkg_owned(cmd: list[str]) -> bool:
+    if not shutil.which(cmd[0]):
+        return False
+    try:
+        proc = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3.0)
+        return proc.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def detect_install_mode(environ: dict[str, str] | None = None) -> dict[str, Any]:
-    """Detect whether FreeDive is running as an AppImage, AUR/pacman package, or source build."""
+    """Detect whether FreeDive is running as AppImage, .deb, .rpm, Arch/pacman, or source build."""
     env = os.environ if environ is None else environ
     appimage = (env.get("APPIMAGE") or "").strip()
     if appimage and Path(appimage).is_file():
@@ -101,17 +112,35 @@ def detect_install_mode(environ: dict[str, str] | None = None) -> dict[str, Any]
 
     client = (env.get("FREEDIVE_CLIENT") or "").strip()
     exe = str(sys.executable or "")
-    if (
+    in_system_opt = (
         Path("/opt/freedive").is_dir()
         and (client.startswith("/opt/freedive") or exe.startswith("/opt/freedive") or client.startswith("/usr/"))
-    ):
-        helper = "paru" if shutil.which("paru") else ("yay" if shutil.which("yay") else "paru")
+    )
+    if in_system_opt:
+        has_pkexec = bool(shutil.which("pkexec"))
+        if _pkg_owned(["dpkg", "-s", "freedive"]):
+            return {
+                "mode": "deb",
+                "label": "Debian / Ubuntu (.deb)",
+                "path": "/opt/freedive",
+                "can_self_update": has_pkexec and bool(shutil.which("apt-get") or shutil.which("dpkg")),
+                "aur_command": "sudo apt update && sudo apt upgrade freedive",
+            }
+        if _pkg_owned(["rpm", "-q", "freedive"]):
+            return {
+                "mode": "rpm",
+                "label": "Fedora / openSUSE (.rpm)",
+                "path": "/opt/freedive",
+                "can_self_update": has_pkexec and bool(shutil.which("dnf") or shutil.which("zypper") or shutil.which("rpm")),
+                "aur_command": "sudo dnf upgrade freedive",
+            }
+        helper = "paru" if shutil.which("paru") else ("yay" if shutil.which("yay") else "pacman")
         return {
             "mode": "aur",
-            "label": "AUR / pacman",
+            "label": "Arch / pacman",
             "path": "/opt/freedive",
-            "can_self_update": False,
-            "aur_command": f"{helper} -Syu freedive-bin",
+            "can_self_update": has_pkexec and bool(shutil.which("pacman")),
+            "aur_command": f"{helper} -Syu freedive-bin" if helper != "pacman" else "sudo pacman -U freedive-bin",
         }
 
     return {
@@ -304,37 +333,74 @@ def check_for_updates(
                 for a in (best_rel.get("assets") or [])
                 if isinstance(a, dict)
             }
-            appimage_asset = assets.get("FreeDive-x86_64.AppImage")
-            appimage_sha = _extract_sha256_from_asset(appimage_asset) if appimage_asset else ""
-            if not appimage_sha and "SHA256SUMS.txt" in assets:
+            sha_text = ""
+            if "SHA256SUMS.txt" in assets:
                 s_url = str(assets["SHA256SUMS.txt"].get("browser_download_url") or "")
                 if s_url:
                     _check_github_url(s_url)
                     try:
                         s_resp = http.get(s_url)
                         if s_resp.status_code == 200:
-                            appimage_sha = _parse_sha256sums_text(s_resp.text, "FreeDive-x86_64.AppImage")
+                            sha_text = s_resp.text
                     except httpx.HTTPError:
                         pass
+
+            def _asset_sha(name: str, asset_obj: dict[str, Any] | None) -> str:
+                if not asset_obj:
+                    return ""
+                return _extract_sha256_from_asset(asset_obj) or _parse_sha256sums_text(sha_text, name)
+
+            appimage_asset = assets.get("FreeDive-x86_64.AppImage")
+            deb_name, deb_asset = next(
+                ((n, a) for n, a in assets.items() if n.endswith(".deb")),
+                ("", None),
+            )
+            rpm_name, rpm_asset = next(
+                ((n, a) for n, a in assets.items() if n.endswith(".rpm")),
+                ("", None),
+            )
+            arch_name, arch_pkg_asset = next(
+                ((n, a) for n, a in assets.items() if n.startswith("freedive-bin-") and n.endswith(".pkg.tar.zst")),
+                ("", None),
+            )
+
+            mode = str(base.get("install_mode") or "source")
+            if mode == "deb" and deb_asset:
+                chosen_name, chosen_asset = deb_name, deb_asset
+            elif mode == "rpm" and rpm_asset:
+                chosen_name, chosen_asset = rpm_name, rpm_asset
+            elif mode == "aur" and arch_pkg_asset:
+                chosen_name, chosen_asset = arch_name, arch_pkg_asset
+            else:
+                chosen_name, chosen_asset = "FreeDive-x86_64.AppImage", appimage_asset
+
+            chosen_url = str(chosen_asset.get("browser_download_url") or "") if chosen_asset else ""
+            chosen_size = int(chosen_asset.get("size") or 0) if chosen_asset else 0
+            chosen_sha = _asset_sha(chosen_name, chosen_asset)
+
             latest_ver_str = f"{best_ver[0]}.{best_ver[1]}.{best_ver[2]}"
             notes_raw = str(best_rel.get("body") or "").strip()
             first_lines = "\n".join(notes_raw.splitlines()[:6]).strip()
-            arch_pkg_asset = next(
-                (a for name, a in assets.items() if name.startswith("freedive-bin-") and name.endswith(".pkg.tar.zst")),
-                None,
-            )
             rel_info = {
                 "release_available": True,
                 "latest_version": latest_ver_str,
                 "release_tag": str(best_rel.get("tag_name") or f"v{latest_ver_str}"),
                 "release_url": str(best_rel.get("html_url") or f"{DOWNLOAD_BASE}/{REPO}/releases/tag/v{latest_ver_str}"),
                 "release_notes": first_lines,
-                "appimage_url": str(appimage_asset.get("browser_download_url") or "") if appimage_asset else "",
-                "appimage_size": int(appimage_asset.get("size") or 0) if appimage_asset else 0,
-                "appimage_sha256": appimage_sha,
+                "appimage_url": chosen_url,
+                "appimage_size": chosen_size,
+                "appimage_sha256": chosen_sha,
+                "package_filename": chosen_name,
+                "package_url": chosen_url,
+                "package_size": chosen_size,
+                "package_sha256": chosen_sha,
             }
-            if base.get("install_mode") == "aur" and arch_pkg_asset and arch_pkg_asset.get("browser_download_url"):
+            if mode == "aur" and arch_pkg_asset and arch_pkg_asset.get("browser_download_url"):
                 rel_info["aur_command"] = f"sudo pacman -U {arch_pkg_asset['browser_download_url']}"
+            elif mode == "deb" and deb_asset and deb_asset.get("browser_download_url"):
+                rel_info["aur_command"] = f"curl -LO {deb_asset['browser_download_url']} && sudo apt install ./{deb_name}"
+            elif mode == "rpm" and rpm_asset and rpm_asset.get("browser_download_url"):
+                rel_info["aur_command"] = f"sudo dnf install {rpm_asset['browser_download_url']}"
 
         out = {**base, "tv_available": False, "release_available": False, **tv_info, **rel_info}
         if rel_info.get("release_available"):
@@ -555,6 +621,100 @@ def clear_terminal_velocity_patch(tv_dir: Path | None = None) -> dict[str, Any]:
     return status
 
 
+def _pkexec_install_command(mode: str, pkg_path: Path) -> list[str]:
+    """Return the native privileged install command via PolicyKit ``pkexec``."""
+    pkexec = shutil.which("pkexec")
+    if not pkexec:
+        raise UpdaterError("PolicyKit (pkexec) is not installed — update via your package manager.")
+    p = str(pkg_path)
+    if mode == "deb":
+        if shutil.which("apt-get"):
+            return [pkexec, "apt-get", "install", "-y", p]
+        if shutil.which("dpkg"):
+            return [pkexec, "dpkg", "-i", p]
+        raise UpdaterError("Neither apt-get nor dpkg was found.")
+    if mode == "rpm":
+        if shutil.which("dnf"):
+            return [pkexec, "dnf", "install", "-y", p]
+        if shutil.which("zypper"):
+            return [pkexec, "zypper", "--non-interactive", "install", "--allow-unsigned-rpm", p]
+        if shutil.which("rpm"):
+            return [pkexec, "rpm", "-Uvh", p]
+        raise UpdaterError("Neither dnf, zypper, nor rpm was found.")
+    if mode == "aur":
+        if shutil.which("pacman"):
+            return [pkexec, "pacman", "-U", "--noconfirm", p]
+        raise UpdaterError("pacman was not found.")
+    raise UpdaterError(f"Unsupported package mode for pkexec install: {mode}")
+
+
+def _apply_system_package_update(
+    mode: str,
+    *,
+    current_version: str | None = None,
+    client: httpx.Client | None = None,
+    on_progress: ProgressCallback | None = None,
+) -> dict[str, Any]:
+    """Download, SHA-256 verify, and install a native .deb, .rpm, or Arch .pkg.tar.zst via pkexec."""
+    owns_client = client is None
+    http = client if client is not None else _http_client()
+    try:
+        info = check_for_updates(current_version, client=http)
+        pkg_url = str(info.get("package_url") or info.get("appimage_url") or "").strip()
+        pkg_name = Path(str(info.get("package_filename") or f"freedive-update.{mode}")).name
+        pkg_sha = str(info.get("package_sha256") or info.get("appimage_sha256") or "").strip()
+        if not info.get("release_available") or not pkg_url:
+            raise UpdaterError(f"No newer {mode} package release is available.")
+
+        stage_dir = Path(tempfile.mkdtemp(prefix="freedive-pkg-update-"))
+        pkg_path = stage_dir / pkg_name
+        try:
+            _stream_download(
+                http,
+                pkg_url,
+                pkg_path,
+                max_bytes=MAX_APPIMAGE_BYTES,
+                expected_sha256=pkg_sha,
+                label=f"Downloading FreeDive v{info['latest_version']}",
+                on_progress=on_progress,
+            )
+            if on_progress:
+                on_progress(
+                    {
+                        "label": f"Installing v{info['latest_version']} (enter password)…",
+                        "percent": 100,
+                        "downloaded_bytes": int(info.get("package_size") or 0),
+                        "total_bytes": int(info.get("package_size") or 0),
+                    }
+                )
+            cmd = _pkexec_install_command(mode, pkg_path)
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+            if proc.returncode in (126, 127):
+                raise UpdaterError("Update cancelled (administrator password prompt was dismissed).")
+            if proc.returncode != 0:
+                detail = (proc.stderr or proc.stdout or "").strip().splitlines()
+                tail = detail[-1] if detail else f"exit code {proc.returncode}"
+                raise UpdaterError(f"Package install failed: {tail}")
+        finally:
+            shutil.rmtree(stage_dir, ignore_errors=True)
+
+        if freedive.TERMINAL_VELOCITY_DIR.exists():
+            shutil.rmtree(freedive.TERMINAL_VELOCITY_DIR, ignore_errors=True)
+
+        return {
+            **info,
+            "status": "installed_package",
+            "release_available": False,
+            "release_notes": "",
+            "tv_available": False,
+            "restart_required": True,
+            "message": f"Updated FreeDive to v{info['latest_version']}. Click Restart FreeDive to launch it.",
+        }
+    finally:
+        if owns_client:
+            http.close()
+
+
 def apply_appimage_update(
     *,
     current_version: str | None = None,
@@ -562,12 +722,22 @@ def apply_appimage_update(
     client: httpx.Client | None = None,
     on_progress: ProgressCallback | None = None,
 ) -> dict[str, Any]:
-    """Download and atomically replace the running ``$APPIMAGE`` with the latest GitHub Release."""
+    """Download and install the latest full release (AppImage atomic swap OR .deb/.rpm/Arch pkexec)."""
+    if appimage_path is None:
+        install = detect_install_mode()
+        if install["mode"] in ("deb", "rpm", "aur"):
+            return _apply_system_package_update(
+                install["mode"],
+                current_version=current_version,
+                client=client,
+                on_progress=on_progress,
+            )
+
     target = appimage_path
     if target is None:
         env_path = (os.environ.get("APPIMAGE") or "").strip()
         if not env_path:
-            raise UpdaterError("Not running from an AppImage — update via AUR or GitHub Releases.")
+            raise UpdaterError("Not running from an AppImage or system package — update from GitHub Releases.")
         target = Path(env_path)
     if not target.is_file():
         raise UpdaterError(f"AppImage path not found: {target}")

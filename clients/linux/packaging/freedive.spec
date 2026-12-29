@@ -48,6 +48,15 @@ install -m 0644 "%{_packaging_dir}/freedive.svg" \
   %{buildroot}/usr/share/icons/hicolor/scalable/apps/freedive.svg
 
 %post
+if [ -d /etc/yum.repos.d ] && [ ! -f /etc/yum.repos.d/freedive.repo ]; then
+  cat > /etc/yum.repos.d/freedive.repo <<'REPOEOF' || true
+[freedive]
+name=FreeDive Linux Repository
+baseurl=https://nng-tsp.github.io/FreeDive/rpm
+enabled=1
+gpgcheck=0
+REPOEOF
+fi
 if command -v update-desktop-database >/dev/null 2>&1; then
   update-desktop-database -q /usr/share/applications || true
 fi
@@ -56,6 +65,9 @@ if command -v gtk-update-icon-cache >/dev/null 2>&1; then
 fi
 
 %postun
+if [ "$1" -eq 0 ]; then
+  rm -f /etc/yum.repos.d/freedive.repo || true
+fi
 if command -v update-desktop-database >/dev/null 2>&1; then
   update-desktop-database -q /usr/share/applications || true
 fi
