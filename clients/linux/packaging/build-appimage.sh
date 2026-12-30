@@ -93,6 +93,9 @@ fi
 
 echo "3/6 standalone CPython"
 tar -xzf "$(fetch "$PYTHON")" -C "$APPDIR"   # extracts python/
+if [ -f "$HOME/.cache/freedive/models/tinyasr/libtinyasr.so" ]; then
+  install -m 0755 "$HOME/.cache/freedive/models/tinyasr/libtinyasr.so" "$APPDIR/python/bin/libtinyasr.so"
+fi
 
 echo "4/6 brain and its pinned dependencies (wheels only)"
 "$APPDIR/python/bin/python3" -I -m pip install --disable-pip-version-check --no-cache-dir --no-compile \

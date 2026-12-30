@@ -18,7 +18,7 @@
     </p>
     <ul>
       <li>Dual native Rust UIs (Lunar UI default and Classic UI) with 60+ dark themes, custom icon packs, and 116 virtual cursors</li>
-      <li>100% local CPU speech recognition (Parakeet-TDT v2, Moonshine v2, SenseVoice, Whisper) and Kokoro-82M neural voice replies</li>
+      <li>100% local CPU speech recognition (TinyASR 75-language INT4 Rust, Parakeet-TDT v2/v3, Moonshine v2, SenseVoice, Whisper) and Kokoro-82M neural voice replies</li>
       <li>Zero-LLM instant commands, AT-SPI accessibility grounding, and RapidOCR pre-indexing</li>
       <li>Click-through screen annotations and floating status HUD across Wayland and X11</li>
       <li>Privacy Shield that automatically pauses cloud screen uploads on password managers and private windows</li>
@@ -47,6 +47,11 @@
   </keywords>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="5.15.11" date="2026-12-30">
+      <description>
+        <p>Adds optional TinyASR (75-language ~30 MB INT4 Rust STT with context biasing), a Lunar-themed 4-step first-run Setup Wizard with instant Linux PC hardware scan, a 38-model categorized Ollama picker with PC speed estimates and concise trade-offs, Bloodshot Lunar orbital hero art, dynamic STT splash/readiness labels, and unified dark-mode widget styling.</p>
+      </description>
+    </release>
     <release version="5.15.10" date="2026-12-29">
       <description>
         <p>Native Linux release with X11/XWayland click-through overlay and HUD fallbacks, KDE Plasma Wayland alignment fixes, faster cloud and local vision-language grounding, and 0.52s local voice endpointing.</p>

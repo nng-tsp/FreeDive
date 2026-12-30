@@ -19,7 +19,7 @@ modules:
   - name: freedive
     buildsystem: simple
     build-commands:
-      - ar x FreeDive-5.15.10-amd64.deb data.tar.gz
+      - ar x FreeDive-5.15.11-amd64.deb data.tar.gz
       - mkdir -p /app/opt/freedive /app/bin /app/share/applications /app/share/icons/hicolor/scalable/apps /app/share/metainfo
       - tar -xzf data.tar.gz -C /app/opt/freedive --strip-components=3 ./opt/freedive
       - ln -sfn usr/bin /app/opt/freedive/bin
@@ -34,8 +34,8 @@ modules:
       - install -Dm644 io.github.nng_tsp.FreeDive.metainfo.xml /app/share/metainfo/io.github.nng_tsp.FreeDive.metainfo.xml
     sources:
       - type: file
-        url: https://github.com/nng-tsp/FreeDive/releases/download/v5.15.10/FreeDive-5.15.10-amd64.deb
-        sha256: d46c1e1129f8a7ae4097e96a78f3bd50f9773aaf7f645c488a6d6fddf5045e68
+        url: https://github.com/nng-tsp/FreeDive/releases/download/v5.15.11/FreeDive-5.15.11-amd64.deb
+        sha256: d5bfd368bbe5da53559606e6e722700d9c069eb049ead444ab5bb34ed051b096
         only-arches:
           - x86_64
       - type: file
@@ -46,4 +46,4 @@ modules:
         sha256: 01f2e516c805c659bd915ac6359cc5e9b468b4b422bc115efd22bc47027c3e44
       - type: file
         url: https://raw.githubusercontent.com/nng-tsp/FreeDive/main/clients/linux/packaging/io.github.nng_tsp.FreeDive.metainfo.xml
-        sha256: 29648cb90cd1dc17cef3c65f0d3cb03b57db126b03c13acc2f51301dc6ebdecd
+        sha256: 10f0d44b057906ef737296efc179820cb0dd90a4058c33996095eca9a43d5e9b

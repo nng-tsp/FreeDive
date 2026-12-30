@@ -11,7 +11,8 @@ See [`docs/USAGE.md`](docs/USAGE.md) for daily voice tips, the full command chea
 - **Dual native Rust interfaces (Lunar UI default & Classic UI)** — Starts in the clean **Lunar** modular interface by default, with one-click switching to the compact **Classic** layout; both share the same live startup splash, backend controls, and settings.
 - **Lunar UI redesign & 60+ dark themes** — A completely distinct, beginner-friendly workspace with a floating bottom pill dock, centered layout, orbital moon hero, numbered `01–04` Quick Start cards, **Copy Diagnostics** (one-click clipboard copy + `~/.cache/freedive/diagnostics-latest.txt` save with zero terminal clutter), and **60 curated dark palettes** plus an interactive **Custom Theme Creator** (pick Background, Card surface & Accent colours with live preview) under **Appearance → Texture and Resource Packs → Colour & theme**.
 - **Texture and Resource Packs (128×128 Icons & 116 Cursors)** — Under **Appearance → Texture and Resource Packs**, switch live between **8 upscaled 128×128 built-in icon packs** (including borderless Lunar-synced 32-bit packs and **Lunar Pixel Pack** default) plus one-click custom user uploads (sprite sheets, folders, or `.zip`), and **116 custom virtual cursors** across **Dark Lunar (58)** (**Lunar Moon** default) and **Vibrant (58)** with live previews and search.
-- **Hybrid local CPU speech & neural voice** — Silero VAD + `sherpa-onnx` (**NVIDIA Parakeet-TDT v2 `int8`** default, with `auto` hybrid routing, Moonshine v2, SenseVoice, Parakeet-TDT v3, and Whisper Small), fast `0.52s` end-of-speech endpointing, vectorized NumPy audio DSP, RNNoise suppression, optional **PipeWire WebRTC AEC3** echo cancellation, and offline **Kokoro-82M** neural TTS with instant barge-in (all bundled directly in the packages with `rapidocr-onnxruntime` and `kokoro-onnx`). Audio is transcribed locally and never uploaded for STT.
+- **First-Run Guided Setup Wizard & Categorized Ollama Library** — Automatically scans your Linux PC (CPU, RAM, GPU/VRAM, PipeWire microphones) on first launch and walks you through choosing Lunar or Classic UI, Cloud vs Local AI (with a 38-model categorized Ollama picker showing PC speed estimates & honest trade-offs), offline Speech Engine, and Voice/Mic settings — also accessible anytime from **Home → Setup wizard**.
+- **Hybrid local CPU speech & neural voice** — Silero VAD + `sherpa-onnx` (**NVIDIA Parakeet-TDT v2 `int8`** default, **TinyASR** 75-language ~30 MB INT4 Rust with native context biasing, `auto` hybrid routing, Moonshine v2, SenseVoice, Parakeet-TDT v3, and Whisper Small), fast `0.52s` end-of-speech endpointing, vectorized NumPy audio DSP, RNNoise suppression, optional **PipeWire WebRTC AEC3** echo cancellation, and offline **Kokoro-82M** neural TTS with instant barge-in (all bundled directly in the packages with `rapidocr-onnxruntime` and `kokoro-onnx`). Audio is transcribed locally and never uploaded for STT.
 - **Set-of-Mark (SoM) visual grounding, <1 ms AX-tree & OCR pre-indexer, and instant local commands** — Quietly pre-indexes settled screens in the background (0% idle CPU, with 4×4 block-diff popup invalidation and multi-word box merging) so voice commands like `"Click Create Images"`, `"Circle the Google logo"`, or `"Underline Ask Google"` resolve pixel-exact coordinates in **<1 ms** with zero LLM calls, backed by **AT-SPI + RapidOCR** and crisp **Set-of-Mark** (`#1`, `#2`, …) for compact local VLMs (**Gemma 3 4B QAT**, **SmolVLM2 2.2B**). Common workspace, window, browser, Wikipedia/web search, local file/content search (`fd`/`ripgrep`), voice macros, Focus Pomodoro coach, Linux system health/lock commands, voice to-do list, scroll, media, brightness, math, clipboard, screenshot-save, and memory commands run locally with zero LLM calls.
 - **Privacy Shield & Clean Web Reader** — Automatically pauses cloud screenshot uploads whenever a password manager (KeePassXC, Bitwarden, 1Password, keyring) or private/incognito window is focused, redacts secrets from logs/errors/clipboard, and extracts clean readable text from public URLs (with strict SSRF IP blocking) to save vision tokens.
 - **Drive mode & cross-DE click-through overlays (Wayland + X11)** — Operates your desktop across **KDE Plasma (Wayland/X11), GNOME (Wayland/X11), Niri, Hyprland, Sway, XFCE, i3, Cinnamon, and MATE** using native compositor IPC, `xdg-desktop-portal` (with persistent restore tokens), Wayland layer-shell (`exclusive_zone = -1`), and automatic **32-bit ARGB X11/XWayland** click-through overlay & interactive HUD pill fallbacks.
@@ -27,20 +28,20 @@ Download native packages directly from [**GitHub Releases (Latest)**](https://gi
 ### Ubuntu / Debian / Linux Mint / Pop!_OS (`.deb`)
 
 ```sh
-curl -LO https://github.com/nng-tsp/FreeDive/releases/download/v5.15.10/FreeDive-5.15.10-amd64.deb
-sudo apt install ./FreeDive-5.15.10-amd64.deb
+curl -LO https://github.com/nng-tsp/FreeDive/releases/download/v5.15.11/FreeDive-5.15.11-amd64.deb
+sudo apt install ./FreeDive-5.15.11-amd64.deb
 ```
 
 ### Fedora / Nobara / openSUSE / RHEL (`.rpm`)
 
 ```sh
-sudo dnf install https://github.com/nng-tsp/FreeDive/releases/download/v5.15.10/FreeDive-5.15.10-1.x86_64.rpm
+sudo dnf install https://github.com/nng-tsp/FreeDive/releases/download/v5.15.11/FreeDive-5.15.11-1.x86_64.rpm
 ```
 
 ### Arch Linux / CachyOS / EndeavourOS (`.pkg.tar.zst`)
 
 ```sh
-sudo pacman -U https://github.com/nng-tsp/FreeDive/releases/download/v5.15.10/freedive-bin-5.15.10-1-x86_64.pkg.tar.zst
+sudo pacman -U https://github.com/nng-tsp/FreeDive/releases/download/v5.15.11/freedive-bin-5.15.11-1-x86_64.pkg.tar.zst
 ```
 
 *(A ready-to-use `PKGBUILD` and `.SRCINFO` are also included in [`packaging/aur/`](packaging/aur/).)*

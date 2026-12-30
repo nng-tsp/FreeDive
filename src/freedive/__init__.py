@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 import shutil
 
-__version__ = "5.15.10"
+__version__ = "5.15.11"
 __codename__ = "noob da"
 
 TERMINAL_VELOCITY_DIR: Path = Path.home() / ".local" / "share" / "freedive" / "terminal_velocity"
