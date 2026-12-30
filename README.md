@@ -28,20 +28,20 @@ Download native packages directly from [**GitHub Releases (Latest)**](https://gi
 ### Ubuntu / Debian / Linux Mint / Pop!_OS (`.deb`)
 
 ```sh
-curl -LO https://github.com/nng-tsp/FreeDive/releases/download/v5.15.11/FreeDive-5.15.11-amd64.deb
-sudo apt install ./FreeDive-5.15.11-amd64.deb
+curl -LO https://github.com/nng-tsp/FreeDive/releases/download/v5.15.20/FreeDive-5.15.20-amd64.deb
+sudo apt install ./FreeDive-5.15.20-amd64.deb
 ```
 
 ### Fedora / Nobara / openSUSE / RHEL (`.rpm`)
 
 ```sh
-sudo dnf install https://github.com/nng-tsp/FreeDive/releases/download/v5.15.11/FreeDive-5.15.11-1.x86_64.rpm
+sudo dnf install https://github.com/nng-tsp/FreeDive/releases/download/v5.15.20/FreeDive-5.15.20-1.x86_64.rpm
 ```
 
 ### Arch Linux / CachyOS / EndeavourOS (`.pkg.tar.zst`)
 
 ```sh
-sudo pacman -U https://github.com/nng-tsp/FreeDive/releases/download/v5.15.11/freedive-bin-5.15.11-1-x86_64.pkg.tar.zst
+sudo pacman -U https://github.com/nng-tsp/FreeDive/releases/download/v5.15.20/freedive-bin-5.15.20-1-x86_64.pkg.tar.zst
 ```
 
 *(A ready-to-use `PKGBUILD` and `.SRCINFO` are also included in [`packaging/aur/`](packaging/aur/).)*

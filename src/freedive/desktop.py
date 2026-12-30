@@ -1418,7 +1418,7 @@ def build_diagnostics() -> dict:
     cached_engines = {e: sherpa_local.engine_cached(e) for e in sherpa_local.ENGINE_SPECS}
     primary, secondary = sherpa_local.resolve_auto_engines()
     payload = {
-        "app": "FreeDive v5.15.11 · noob da",
+        "app": "FreeDive v5.15.20 · noob da",
         "os": f"{platform.system()} {platform.release()} ({platform.machine()})",
         "python": platform.python_version(),
         "ram_gib": round(sherpa_local._system_ram_gib(), 2),

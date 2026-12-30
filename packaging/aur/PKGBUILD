@@ -1,7 +1,7 @@
 # Maintainer: Thadakala Sathvik Patel <2bgz.nng@gmail.com>
 
 pkgname=freedive-bin
-pkgver=5.15.11
+pkgver=5.15.20
 pkgrel=1
 pkgdesc="Voice-controlled Linux Wayland/X11 desktop assistant with local STT, OCR, TTS, and 34 AI providers"
 arch=('x86_64')
@@ -25,7 +25,7 @@ source_x86_64=(
 )
 noextract=("FreeDive-${pkgver}-x86_64.AppImage")
 sha256sums_x86_64=(
-  '1b348a759bfad00ba0acff67c8bd3f1aaa35ac0b0ab7c8ab6140d77fb406ae23'
+  'fe089d837bd025af5e97c38c865a89b0fbaa3b7f962848a40328e26c2b6dc61c'
   'd8a6cc31abc16b6748c7a21f21611f5a1ec33f67d22ca23d7da1c19b95496bee'
   '88609e5af51d7179633b2f967375596b4d99dc9f3c58d713d3be57b23ba9d9ad'
 )

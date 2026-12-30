@@ -30,7 +30,7 @@ const TEXT_MAIN: Color32 = Color32::from_rgb(226, 236, 245);
 const MUTED: Color32 = Color32::from_rgb(142, 163, 184);
 const OK_MINT: Color32 = Color32::from_rgb(111, 214, 168);
 const ERR_SOFT: Color32 = Color32::from_rgb(232, 139, 139);
-const VERSION_TAG: &str = "v5.15.11 · noob da";
+const VERSION_TAG: &str = "v5.15.20 · noob da";
 const SPLASH_SECS: f32 = 10.0;
 
 const SPLASH_LOGO_RGBA: &[u8] = include_bytes!("../../../assets/theme/raw/splash_logo_256.rgba");
@@ -928,12 +928,12 @@ impl Dashboard {
             mod_ui_tars: false,
             diagnostics_text: String::new(),
             updater: UpdateState {
-                current_version: "5.15.11".into(),
+                current_version: "5.15.20".into(),
                 tv_series: "terminal_velocity-v5.15".into(),
                 install_mode: "source".into(),
                 install_label: "Local build".into(),
                 releases_url: "https://github.com/nng-tsp/FreeDive/releases".into(),
-                message: "Running FreeDive v5.15.11".into(),
+                message: "Running FreeDive v5.15.20".into(),
                 ..Default::default()
             },
             report: ReportState::default(),

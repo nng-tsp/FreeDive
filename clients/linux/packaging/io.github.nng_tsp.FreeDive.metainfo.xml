@@ -47,7 +47,7 @@
   </keywords>
   <content_rating type="oars-1.1" />
   <releases>
-    <release version="5.15.11" date="2026-12-30">
+    <release version="5.15.20" date="2026-12-30">
       <description>
         <p>Adds optional TinyASR (75-language ~30 MB INT4 Rust STT with context biasing), a Lunar-themed 4-step first-run Setup Wizard with instant Linux PC hardware scan, a 38-model categorized Ollama picker with PC speed estimates and concise trade-offs, Bloodshot Lunar orbital hero art, dynamic STT splash/readiness labels, and unified dark-mode widget styling.</p>
       </description>
