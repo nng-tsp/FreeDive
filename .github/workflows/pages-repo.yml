@@ -17,7 +17,7 @@ concurrency:
 jobs:
   build-repo:
     name: Build APT & RPM Repo Metadata
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     steps:
       - name: Install repo metadata tools
         run: |
